@@ -6,12 +6,16 @@ const view = $('#view');
 const sheet = $('#sheet');
 
 // auth: 'loading' | 'setup' | 'out' | 'in' | 'error'
-const SKINS = [['', 'Звичайна', 'linear-gradient(135deg,#257de0,#f4f5f7)'], ['neon', 'Неон', 'linear-gradient(135deg,#7c3aed,#0891b2)'], ['gold', 'Преміум', 'linear-gradient(135deg,#0b1220,#d4a64a)'], ['fresh', 'Свіжа', 'linear-gradient(135deg,#16a34a,#eef5f0)'], ['warm', 'Тепла', 'linear-gradient(135deg,#e98a5b,#fbf4ea)'], ['mono', 'Мінімал', 'linear-gradient(135deg,#000 50%,#fff 50%)'], ['terminal', 'Ретро', 'radial-gradient(#39ff14,#050805)'], ['ocean', 'Океан', 'linear-gradient(135deg,#0ea5e9,#e9f4fb)'], ['sunset', 'Захід', 'linear-gradient(135deg,#ff9a5a,#a845d6)']];
+const SKINS = [['base', 'Звичайна', 'linear-gradient(135deg,#257de0,#f4f5f7)'], ['neon', 'Неон', 'linear-gradient(135deg,#7c3aed,#0891b2)'], ['gold', 'Преміум', 'linear-gradient(135deg,#0b1220,#d4a64a)'], ['fresh', 'Свіжа', 'linear-gradient(135deg,#16a34a,#eef5f0)'], ['warm', 'Тепла', 'linear-gradient(135deg,#e98a5b,#fbf4ea)'], ['mono', 'Мінімал', 'linear-gradient(135deg,#000 50%,#fff 50%)'], ['terminal', 'Ретро', 'radial-gradient(#39ff14,#050805)'], ['ocean', 'Океан', 'linear-gradient(135deg,#0ea5e9,#e9f4fb)'], ['sunset', 'Захід', 'linear-gradient(135deg,#ff9a5a,#a845d6)']];
+const DEFAULT_SKIN = 'neon';
 function applySkin(sk) {
-  if (sk) document.documentElement.dataset.skin = sk; else delete document.documentElement.dataset.skin;
-  try { localStorage.setItem('moi-finansy-skin', sk || ''); } catch (e) {}
+  sk = sk || DEFAULT_SKIN;
+  if (sk !== 'base') document.documentElement.dataset.skin = sk; else delete document.documentElement.dataset.skin;
+  const m = document.querySelector('meta[name=theme-color]');
+  if (m) m.content = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim() || '#257de0';
+  try { localStorage.setItem('moi-finansy-skin', sk); } catch (e) {}
 }
-applySkin(localStorage.getItem('moi-finansy-skin') || '');
+applySkin(localStorage.getItem('moi-finansy-skin'));
 
 let auth = 'loading';
 let authMsg = '';
@@ -131,7 +135,7 @@ window.App = {
     const hadSheet = sheetMode() ? state.sheet.url : null;
     state = data && data.app === 'moi-finansy' ? Object.assign(emptyState(), data) : null;
     auth = 'in';
-    if (state && state.skin !== undefined) applySkin(state.skin);
+    if (state && state.skin) applySkin(state.skin);
     if (sheetMode()) {
       if (!sheetModel) loadSheetCache();
       if (hadSheet !== state.sheet.url) { render(); return refreshSheet(); }
@@ -533,7 +537,7 @@ function openSettings() {
   openSheet(`
     <h3>Налаштування</h3>
     ${state ? `<div class="label">Оформлення</div>
-    <div class="skins">${SKINS.map(([k, n, g]) => `<button data-skin-pick="${k}" class="${(document.documentElement.dataset.skin || '') === k ? 'on' : ''}"><i style="background:${g}"></i>${n}</button>`).join('')}</div>
+    <div class="skins">${SKINS.map(([k, n, g]) => `<button data-skin-pick="${k}" class="${(document.documentElement.dataset.skin || 'base') === k ? 'on' : ''}"><i style="background:${g}"></i>${n}</button>`).join('')}</div>
     <div class="card" style="background:var(--bg);margin-top:12px"><h2>📗 Google Таблиця</h2>
       ${sm ? `<p class="small">Підключено. Усі зміни записуються у вашу таблицю, а зміни з таблиці зʼявляються тут.</p>
         <button class="btn" id="fSync">Оновити дані з таблиці</button>
