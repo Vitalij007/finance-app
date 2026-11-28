@@ -31,7 +31,11 @@ const authErrors = {
   'auth/invalid-email': 'Перевірте адресу пошти.',
   'auth/network-request-failed': 'Немає інтернету. Спробуйте ще раз.',
   'auth/unauthorized-domain': 'Цю адресу сайту ще не дозволено у Firebase.',
-  'auth/operation-not-allowed': 'Цей спосіб входу ще не увімкнено у Firebase.'
+  'auth/operation-not-allowed': 'Цей спосіб входу ще не увімкнено у Firebase.',
+  'auth/popup-blocked': 'Браузер заблокував вікно входу. Відкрийте сторінку в Safari або Chrome, або увійдіть через пошту і пароль.',
+  'auth/operation-not-supported-in-this-environment': 'Тут вхід через Google не працює. Увійдіть через пошту і пароль.',
+  'auth/requires-recent-login': 'З міркувань безпеки вийдіть з акаунта, увійдіть знову і повторіть.',
+  'auth/provider-already-linked': 'Пароль уже встановлено.'
 };
 window.App = {
   setupNeeded() { auth = 'setup'; render(); },
@@ -111,6 +115,10 @@ function render() {
   window.scrollTo(0, 0);
 }
 
+const ua = navigator.userAgent;
+const inApp = /Telegram|FBAN|FBAV|Instagram|Line\/|Viber|WhatsApp|; wv\)/i.test(ua) || (/iPhone|iPad/.test(ua) && !/Safari/.test(ua) && !navigator.standalone);
+const standalone = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+
 function renderAuth() {
   $('#title').textContent = 'Мої фінанси';
   if (auth === 'loading') { view.innerHTML = '<div class="card empty"><p class="muted">Завантаження…</p></div>'; return; }
@@ -122,8 +130,10 @@ function renderAuth() {
       <h2 style="font-size:20px;color:var(--text)">Увійдіть у свій акаунт</h2>
       <p class="muted">Ваші фінанси бачите тільки ви.</p>
       ${authMsg ? `<p class="exp">${esc(authMsg)}</p>` : ''}
+      ${inApp ? '<p class="exp small">Ви відкрили сторінку всередині іншого застосунку (наприклад, Telegram). Вхід через Google тут не спрацює: відкрийте посилання в Safari або Chrome, або увійдіть через пошту і пароль нижче.</p>' : ''}
+      ${standalone ? '<p class="muted small">Якщо вхід через Google не відкривається, увійдіть через пошту і пароль. Його можна встановити на комп’ютері: Налаштування → «Пароль для входу».</p>' : ''}
       <button class="btn" id="gBtn">Увійти через Google</button>
-      <details style="margin-top:16px;text-align:left"><summary class="muted">Інший спосіб: пошта і пароль</summary>
+      <details style="margin-top:16px;text-align:left" ${inApp || standalone ? 'open' : ''}><summary class="muted">Інший спосіб: пошта і пароль</summary>
         <div class="field" style="margin-top:10px"><label>Пошта</label><input id="aEmail" type="email" autocomplete="email"></div>
         <div class="field"><label>Пароль</label><input id="aPass" type="password" autocomplete="current-password"></div>
         <button class="btn ghost" id="aIn">Увійти</button>
@@ -422,6 +432,8 @@ function openSettings() {
     ${state ? `<div class="field"><label>Скільки грошей у вас зараз насправді, ${esc(state.currency)}</label><input id="fBal" inputmode="decimal" value="${Math.round(balance() * 100) / 100}"></div>
     <button class="btn ghost" id="fBalSave">Виправити залишок</button>
     <button class="btn" id="fExport">Зберегти копію даних</button>` : ''}
+    <div class="field" style="margin-top:16px"><label>Пароль для входу (щоб входити з телефону через пошту і пароль)</label><input id="fPass" type="password" autocomplete="new-password" placeholder="щонайменше 6 символів"></div>
+    <button class="btn ghost" id="fPassSave">${window.Cloud && window.Cloud.hasPassword() ? 'Змінити пароль' : 'Встановити пароль'}</button>
     <button class="btn ghost" id="fImport">Завантажити дані з файлу</button>
     <button class="btn ghost" id="fOut">Вийти з акаунта</button>
     ${state ? '<button class="btn danger" id="fWipe">Стерти всі мої дані</button>' : ''}
@@ -432,6 +444,12 @@ function openSettings() {
       state.balanceAnchor = { amount: v, at: Date.now() }; save(); sheet.close(); render();
     };
     const ex = $('#fExport', sheet); if (ex) ex.onclick = exportData;
+    $('#fPassSave', sheet).onclick = async () => {
+      const p = $('#fPass', sheet).value;
+      if (p.length < 6) { alert('Пароль має бути не коротший за 6 символів.'); return; }
+      try { await window.Cloud.setPassword(p); alert('Готово! Тепер можна входити так: пошта ' + window.Cloud.email() + ' і цей пароль.'); sheet.close(); }
+      catch (e) { alert(authErrors[e.code] || 'Не вдалося встановити пароль. Спробуйте ще раз.'); }
+    };
     $('#fImport', sheet).onclick = () => {
       if (state && !confirm('Дані з файлу замінять те, що зараз у застосунку. Продовжити?')) return;
       $('#fileInput').click();

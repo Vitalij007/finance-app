@@ -30,12 +30,16 @@ async function start() {
     async signInGoogle() {
       const provider = new authMod.GoogleAuthProvider();
       provider.setCustomParameters({ prompt: 'select_account' });
+      // Лише вікно входу (popup). Перехід на іншу сторінку (redirect) не працює в Safari на сайтах github.io.
       try { await authMod.signInWithPopup(auth, provider); }
-      catch (e) {
-        if (['auth/popup-blocked', 'auth/operation-not-supported-in-this-environment', 'auth/cancelled-popup-request'].includes(e.code))
-          return authMod.signInWithRedirect(auth, provider);
-        if (e.code !== 'auth/popup-closed-by-user') throw e;
-      }
+      catch (e) { if (e.code !== 'auth/popup-closed-by-user' && e.code !== 'auth/cancelled-popup-request') throw e; }
+    },
+    hasPassword: () => !!(user && user.providerData.some(p => p.providerId === 'password')),
+    async setPassword(pass) {
+      if (!user) return;
+      if (user.providerData.some(p => p.providerId === 'password')) return authMod.updatePassword(user, pass);
+      const cred = authMod.EmailAuthProvider.credential(user.email, pass);
+      await authMod.linkWithCredential(user, cred);
     },
     async signInEmail(email, pass, create) {
       if (create) await authMod.createUserWithEmailAndPassword(auth, email, pass);
@@ -64,7 +68,6 @@ async function start() {
   addEventListener('pagehide', flush);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush(); });
 
-  authMod.getRedirectResult(auth).catch(e => window.App.authError(e.code));
 
   authMod.onAuthStateChanged(auth, u => {
     if (unsub) { unsub(); unsub = null; }
