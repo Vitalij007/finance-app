@@ -43,7 +43,31 @@ function handle_(p) {
 function onOpen() {
   SpreadsheetApp.getUi().createMenu('Мої фінанси')
     .addItem('Виправити дати в усіх місяцях', 'fixDates')
+    .addItem('Створити аркуш поточного місяця', 'ensureCurrentMonth')
+    .addItem('Увімкнути автоматичні нові місяці', 'setupAutoMonth')
     .addToUi();
+}
+
+/* ---------- новий місяць автоматично ---------- */
+/** Створює аркуш поточного місяця, якщо його ще немає. Запускається щодня автоматично. */
+function ensureCurrentMonth() {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const now = new Date();
+    const y = now.getFullYear(), m = now.getMonth() + 1;
+    if (!sheetFor_(y, m)) createMonth_(y, m);
+  } finally { lock.releaseLock(); }
+}
+/** Один раз: вмикає щоденну перевірку (близько 1-ї ночі) */
+function setupAutoMonth() {
+  ScriptApp.getProjectTriggers()
+    .filter(t => t.getHandlerFunction() === 'ensureCurrentMonth')
+    .forEach(t => ScriptApp.deleteTrigger(t));
+  ScriptApp.newTrigger('ensureCurrentMonth').timeBased().everyDays(1).atHour(1).create();
+  ensureCurrentMonth();
+  try { SpreadsheetApp.getUi().alert('Готово! Тепер новий місяць створюватиметься сам 1-го числа.'); }
+  catch (e) { Logger.log('Готово! Автоматичні нові місяці увімкнено.'); }
 }
 
 /* ---------- допоміжне ---------- */
