@@ -83,7 +83,7 @@ async function sheetRun(action, payload, busy) {
   sheetStatus = busy || 'saving'; sheetError = ''; renderStatus();
   try { await sheetCall(action, payload); sheetStatus = ''; }
   catch (e) { sheetStatus = 'error'; sheetError = e.message || 'Немає звʼязку з таблицею.'; }
-  render();
+  render(); renderStatus();
   return sheetStatus !== 'error';
 }
 function refreshSheet() { if (sheetMode()) sheetRun('read', null, 'loading'); }
@@ -560,7 +560,8 @@ function openSettings() {
       state.sheet = { url, token };
       sheet.close();
       const ok = await sheetRun('read', null, 'loading');
-      if (ok) { save(); alert('Готово! Таблицю підключено.'); } else { state.sheet = prev; sheetModel = null; render(); }
+      if (ok) { save(); alert('Готово! Таблицю підключено.'); }
+      else { alert('Не вдалося підключити таблицю: ' + sheetError); state.sheet = prev; sheetModel = null; sheetStatus = ''; render(); renderStatus(); }
     });
     on('#fSync', () => { sheet.close(); refreshSheet(); });
     on('#fUnlink', () => {
