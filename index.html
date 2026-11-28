@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#257de0">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Мої фінанси">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<title>Мої фінанси</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <h1 id="title">Мої фінанси</h1>
+  <button class="icon-btn" id="settingsBtn" aria-label="Налаштування">⚙︎</button>
+</header>
+
+<main id="view"></main>
+
+<button class="fab" id="addBtn" aria-label="Додати запис">+</button>
+
+<nav class="tabs">
+  <button data-tab="home" class="active"><span>🏠</span>Головна</button>
+  <button data-tab="month"><span>📅</span>Місяць</button>
+  <button data-tab="fixed"><span>📌</span>Сталі</button>
+  <button data-tab="jars"><span>🐷</span>Відкладені</button>
+  <button data-tab="stats"><span>📊</span>Статистика</button>
+</nav>
+
+<dialog id="sheet"></dialog>
+<input type="file" id="fileInput" accept=".json,application/json" hidden>
+
+<script src="app.js"></script>
+<script type="module" src="cloud.js"></script>
+</body>
+</html>
