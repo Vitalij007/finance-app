@@ -6,7 +6,7 @@ const view = $('#view');
 const sheet = $('#sheet');
 
 // auth: 'loading' | 'setup' | 'out' | 'in' | 'error'
-const SKINS = [['', 'Звичайна', 'linear-gradient(135deg,#257de0,#f4f5f7)'], ['neon', 'Неон', 'linear-gradient(135deg,#7c3aed,#0891b2)'], ['gold', 'Преміум', 'linear-gradient(135deg,#0b1220,#d4a64a)'], ['fresh', 'Свіжа', 'linear-gradient(135deg,#16a34a,#eef5f0)'], ['warm', 'Тепла', 'linear-gradient(135deg,#e98a5b,#fbf4ea)']];
+const SKINS = [['', 'Звичайна', 'linear-gradient(135deg,#257de0,#f4f5f7)'], ['neon', 'Неон', 'linear-gradient(135deg,#7c3aed,#0891b2)'], ['gold', 'Преміум', 'linear-gradient(135deg,#0b1220,#d4a64a)'], ['fresh', 'Свіжа', 'linear-gradient(135deg,#16a34a,#eef5f0)'], ['warm', 'Тепла', 'linear-gradient(135deg,#e98a5b,#fbf4ea)'], ['mono', 'Мінімал', 'linear-gradient(135deg,#000 50%,#fff 50%)'], ['terminal', 'Ретро', 'radial-gradient(#39ff14,#050805)'], ['ocean', 'Океан', 'linear-gradient(135deg,#0ea5e9,#e9f4fb)'], ['sunset', 'Захід', 'linear-gradient(135deg,#ff9a5a,#a845d6)']];
 function applySkin(sk) {
   if (sk) document.documentElement.dataset.skin = sk; else delete document.documentElement.dataset.skin;
   try { localStorage.setItem('moi-finansy-skin', sk || ''); } catch (e) {}

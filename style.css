@@ -208,3 +208,72 @@ html[data-skin="warm"] .tabs { background: #fffaf3; }
 .skins button { border: 2px solid var(--line); border-radius: 12px; padding: 10px 2px 6px; background: var(--card); font-size: 11px; display: flex; flex-direction: column; align-items: center; gap: 6px; }
 .skins button.on { border-color: var(--accent); }
 .skins i { width: 26px; height: 26px; border-radius: 50%; display: block; }
+
+/* 5. Мінімал: чорно-біла, суворі лінії */
+html[data-skin="mono"] {
+  color-scheme: light;
+  --bg: #ffffff; --card: #ffffff; --text: #000000; --muted: #6b6b6b; --line: #e5e5e5;
+  --accent: #000000; --income: #000000; --expense: #9a9a9a; --pos: #000000; --neg: #000000; --radius: 0px;
+}
+html[data-skin="mono"] .card { border: 1.5px solid #000; margin-bottom: -1.5px; }
+html[data-skin="mono"] .pair { gap: 0; }
+html[data-skin="mono"] .pair .card + .card { border-left: 0; }
+html[data-skin="mono"] main > .card:first-child { background: #000; color: #fff; }
+html[data-skin="mono"] main > .card:first-child h2, html[data-skin="mono"] main > .card:first-child .muted { color: #bbb; }
+html[data-skin="mono"] .big { font-size: 48px; font-weight: 800; letter-spacing: -2px; }
+html[data-skin="mono"] .card h2, html[data-skin="mono"] .label { text-transform: uppercase; letter-spacing: .12em; font-size: 11px; }
+html[data-skin="mono"] .exp::before { content: ''; }
+html[data-skin="mono"] .fab { background: #000; border-radius: 0; box-shadow: none; }
+html[data-skin="mono"] .btn { border-radius: 0; background: #000; }
+html[data-skin="mono"] .btn.ghost { background: #fff; color: #000; border: 1.5px solid #000; }
+html[data-skin="mono"] .tabs { border-top: 1.5px solid #000; }
+html[data-skin="mono"] dialog { border-radius: 0; border-top: 2px solid #000; }
+
+/* 6. Ретро-термінал: чорна з зеленим, моноширинний шрифт */
+html[data-skin="terminal"] {
+  color-scheme: dark;
+  --bg: #050805; --card: #0a120a; --text: #b6ffb0; --muted: #4f8a4a; --line: #173017;
+  --accent: #39ff14; --income: #39ff14; --expense: #ffb000; --pos: #39ff14; --neg: #ffb000; --radius: 4px;
+}
+html[data-skin="terminal"] body { font-family: "SF Mono", Menlo, "Courier New", monospace; }
+html[data-skin="terminal"] .card { border: 1px solid #1f4a1f; box-shadow: 0 0 12px rgba(57,255,20,.08) inset; }
+html[data-skin="terminal"] .big { text-shadow: 0 0 12px rgba(57,255,20,.6); font-size: 34px; }
+html[data-skin="terminal"] .card h2::before { content: '> '; }
+html[data-skin="terminal"] .fab { background: #39ff14; color: #050805; border-radius: 6px; box-shadow: 0 0 18px rgba(57,255,20,.6); }
+html[data-skin="terminal"] .btn { background: #39ff14; color: #050805; border-radius: 4px; }
+html[data-skin="terminal"] .btn.ghost { background: transparent; color: #39ff14; border: 1px solid #39ff14; }
+html[data-skin="terminal"] .tabs { background: #050805; border-top: 1px solid #1f4a1f; }
+
+/* 7. Океан: світло-блакитна з хвилею */
+html[data-skin="ocean"] {
+  color-scheme: light;
+  --bg: #e9f4fb; --card: #ffffff; --text: #0b2b40; --muted: #5b7b90; --line: #dcebf4;
+  --accent: #0284c7; --income: #0284c7; --expense: #f97316; --pos: #0369a1; --neg: #c2410c; --radius: 20px;
+}
+html[data-skin="ocean"] main > .card:first-child {
+  color: #fff; position: relative; overflow: hidden; padding-bottom: 34px;
+  background: linear-gradient(160deg, #0ea5e9 0%, #0369a1 100%);
+}
+html[data-skin="ocean"] main > .card:first-child::after {
+  content: ''; position: absolute; left: -10%; right: -10%; bottom: -18px; height: 46px;
+  background: radial-gradient(40px 22px at 40px 0, transparent 98%, rgba(255,255,255,.25) 100%) repeat-x; background-size: 80px 46px;
+}
+html[data-skin="ocean"] main > .card:first-child h2, html[data-skin="ocean"] main > .card:first-child .muted { color: rgba(255,255,255,.85); }
+html[data-skin="ocean"] .card { box-shadow: 0 4px 18px rgba(2,132,199,.08); }
+html[data-skin="ocean"] .fab { background: linear-gradient(135deg, #38bdf8, #0369a1); }
+
+/* 8. Захід сонця: темна з рожево-помаранчевим */
+html[data-skin="sunset"] {
+  color-scheme: dark;
+  --bg: #1a1020; --card: #251829; --text: #fff1ea; --muted: #c09aab; --line: #3a2638;
+  --accent: #ff6b8b; --income: #ffd166; --expense: #ff6b8b; --pos: #ffd166; --neg: #ff6b8b; --radius: 20px;
+}
+html[data-skin="sunset"] body { background: linear-gradient(180deg, #2b1330 0%, #1a1020 40%); background-attachment: fixed; }
+html[data-skin="sunset"] .top { background: transparent; }
+html[data-skin="sunset"] main > .card:first-child { background: linear-gradient(135deg, #ff9a5a 0%, #ff5e8a 55%, #a845d6 100%); color: #fff; box-shadow: 0 14px 40px rgba(255,94,138,.35); }
+html[data-skin="sunset"] main > .card:first-child h2, html[data-skin="sunset"] main > .card:first-child .muted { color: rgba(255,255,255,.85); }
+html[data-skin="sunset"] .fab { background: linear-gradient(135deg, #ffb35a, #ff5e8a); }
+html[data-skin="sunset"] .btn { background: linear-gradient(135deg, #ff8a5a, #ff5e8a); }
+html[data-skin="sunset"] .btn.ghost { background: #3a2638; }
+html[data-skin="sunset"] .tabs { background: #1d1222; }
+html[data-skin="sunset"] dialog { background: #251829; }
