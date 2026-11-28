@@ -21,6 +21,74 @@ function save() {
   if (window.Cloud && state) window.Cloud.save(state);
 }
 
+/* ---------- Google Таблиця ---------- */
+// Коли таблицю підключено, вона є головним місцем для даних: застосунок читає її і записує в неї.
+let sheetModel = null;   // дані, зібрані з таблиці
+let sheetStatus = '';    // '', 'loading', 'saving', 'error'
+let sheetError = '';
+const CACHE_KEY = 'moi-finansy-sheet-cache';
+
+const sheetMode = () => !!(state && state.sheet && state.sheet.url && state.sheet.token);
+const M = () => (sheetMode() && sheetModel) ? sheetModel : state;
+
+function buildSheetModel(data) {
+  const today = data.today || todayISO();
+  const tx = [], extras = {}, jarsLatest = {};
+  let fixed = [], balance = 0, balDate = '';
+  const cleanNote = n => (n || '').split('\n').map(x => x.replace(/\s*\([\d.,]+\)\s*$/, '').trim()).filter(Boolean).join(', ');
+  for (const m of data.months) {
+    for (const d of m.days) {
+      if (d.inc) tx.push({ id: 's|' + m.month + '|' + d.row + '|income', row: d.row, date: d.date, type: 'income', amount: d.inc, note: cleanNote(d.incNote), sheet: true });
+      if (d.exp) tx.push({ id: 's|' + m.month + '|' + d.row + '|expense', row: d.row, date: d.date, type: 'expense', amount: d.exp, note: cleanNote(d.expNote), sheet: true });
+      if (typeof d.bal === 'number' && d.date <= today && d.date >= balDate) { balance = d.bal; balDate = d.date; }
+    }
+    const e = {};
+    ['unplanned', 'fixed', 'notes', 'plan'].forEach(k => { if (m[k] && m[k].length) e[k] = m[k]; });
+    if (Object.keys(e).length) extras[m.month] = e;
+    if (m.fixed && m.fixed.length) fixed = m.fixed;
+    for (const [name, entries] of Object.entries(m.jars || {})) jarsLatest[name] = { month: m.month, entries };
+  }
+  const curYm = today.slice(0, 7);
+  const jars = Object.entries(jarsLatest).map(([name, j]) => ({
+    id: name, name, goal: '', entries: j.entries.map(x => ({ date: x.date, amount: x.amount })),
+    canMove: !j.entries.some(x => x.single), month: j.month
+  }));
+  return { transactions: tx, fixed, jars, monthExtras: extras, balance, currency: 'зл', curYm };
+}
+
+function loadSheetCache() {
+  try { const c = JSON.parse(localStorage.getItem(CACHE_KEY)); if (c && c.url === state.sheet.url) sheetModel = buildSheetModel(c.data); } catch (e) {}
+}
+async function sheetCall(action, payload) {
+  const r = await fetch(state.sheet.url, {
+    method: 'POST', redirect: 'follow',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify(Object.assign({ token: state.sheet.token, action }, payload || {}))
+  });
+  const j = await r.json();
+  if (!j.ok) throw new Error(j.error === 'token' ? 'Неправильний секретний код помічника.' : j.error);
+  sheetModel = buildSheetModel(j.data);
+  try { localStorage.setItem(CACHE_KEY, JSON.stringify({ url: state.sheet.url, data: j.data })); } catch (e) {}
+  return j;
+}
+async function sheetRun(action, payload, busy) {
+  sheetStatus = busy || 'saving'; sheetError = ''; renderStatus();
+  try { await sheetCall(action, payload); sheetStatus = ''; }
+  catch (e) { sheetStatus = 'error'; sheetError = e.message || 'Немає звʼязку з таблицею.'; }
+  render();
+  return sheetStatus !== 'error';
+}
+function refreshSheet() { if (sheetMode()) sheetRun('read', null, 'loading'); }
+function renderStatus() {
+  let el = $('#sheetStatus');
+  if (!el) { el = document.createElement('div'); el.id = 'sheetStatus'; el.className = 'sheet-status'; document.body.appendChild(el); }
+  const txt = { loading: 'Оновлюю дані з таблиці…', saving: 'Записую в таблицю…', error: '⚠️ ' + sheetError + ' Натисніть, щоб спробувати ще раз.' }[sheetStatus] || '';
+  el.textContent = txt; el.style.display = txt ? '' : 'none';
+  el.classList.toggle('err', sheetStatus === 'error');
+  el.onclick = sheetStatus === 'error' ? refreshSheet : null;
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshSheet(); });
+
 // Ці функції викликає cloud.js
 const authErrors = {
   'auth/wrong-password': 'Неправильний пароль.',
@@ -45,8 +113,14 @@ window.App = {
   signedOut() { auth = 'out'; state = null; render(); },
   signedIn() { auth = 'in'; state = null; authMsg = ''; render(); },
   remoteData(data) {
+    const hadSheet = sheetMode() ? state.sheet.url : null;
     state = data && data.app === 'moi-finansy' ? Object.assign(emptyState(), data) : null;
-    auth = 'in'; render();
+    auth = 'in';
+    if (sheetMode()) {
+      if (!sheetModel) loadSheetCache();
+      if (hadSheet !== state.sheet.url) { render(); return refreshSheet(); }
+    }
+    render();
   }
 };
 setTimeout(() => { if (auth === 'loading') { auth = 'error'; render(); } }, 15000);
@@ -65,21 +139,22 @@ function importData(obj) {
 
 /* ---------- розрахунки ---------- */
 const nf = new Intl.NumberFormat('uk-UA', { maximumFractionDigits: 2 });
-const money = n => nf.format(Math.round(n * 100) / 100) + ' ' + (state ? state.currency : 'зл');
+const money = n => nf.format(Math.round(n * 100) / 100) + ' зл';
 const signed = t => (t.type === 'income' ? 1 : -1) * t.amount;
 
 function balance() {
+  if (sheetMode()) return sheetModel.balance;
   const a = state.balanceAnchor;
   return a.amount + state.transactions.filter(t => (t.createdAt || 0) > a.at).reduce((s, t) => s + signed(t), 0);
 }
-function monthTx(ym) { return state.transactions.filter(t => t.date.startsWith(ym)); }
+function monthTx(ym) { return M().transactions.filter(t => t.date.startsWith(ym)); }
 function totals(list) {
   let inc = 0, exp = 0;
   for (const t of list) t.type === 'income' ? inc += t.amount : exp += t.amount;
   return { inc, exp };
 }
 function monthsAll() {
-  const set = new Set(state.transactions.map(t => t.date.slice(0, 7)));
+  const set = new Set(M().transactions.map(t => t.date.slice(0, 7)));
   set.add(todayISO().slice(0, 7));
   return [...set].sort();
 }
@@ -171,17 +246,17 @@ function txRow(t) {
   </li>`;
 }
 function bindTxRows() {
-  view.querySelectorAll('li[data-id]').forEach(li => li.onclick = () => openTx(state.transactions.find(t => t.id === li.dataset.id)));
+  view.querySelectorAll('li[data-id]').forEach(li => li.onclick = () => openTx(M().transactions.find(t => t.id === li.dataset.id)));
 }
 
 function renderHome() {
   $('#title').textContent = 'Мої фінанси';
   const ym = todayISO().slice(0, 7);
   const { inc, exp } = totals(monthTx(ym));
-  const fixedSum = state.fixed.reduce((s, f) => s + (f.amount || 0), 0);
-  const recent = [...state.transactions].sort((a, b) => b.date.localeCompare(a.date) || (b.createdAt || 0) - (a.createdAt || 0)).slice(0, 6);
-  const plan = (state.monthExtras[ym] || {}).plan;
-  const jarsSum = state.jars.reduce((s, j) => s + jarTotal(j), 0);
+  const fixedSum = M().fixed.reduce((s, f) => s + (f.amount || 0), 0);
+  const recent = [...M().transactions].sort((a, b) => b.date.localeCompare(a.date) || (b.createdAt || 0) - (a.createdAt || 0)).slice(0, 6);
+  const plan = (M().monthExtras[ym] || {}).plan;
+  const jarsSum = M().jars.reduce((s, j) => s + jarTotal(j), 0);
   view.innerHTML = `
     <div class="card">
       <h2>Зараз у вас</h2>
@@ -206,7 +281,7 @@ function renderMonth() {
   const ym = monthCursor;
   const list = monthTx(ym).sort((a, b) => b.date.localeCompare(a.date) || (b.createdAt || 0) - (a.createdAt || 0));
   const { inc, exp } = totals(list);
-  const ex = state.monthExtras[ym] || {};
+  const ex = M().monthExtras[ym] || {};
   const byDay = {};
   list.forEach(t => (byDay[t.date] = byDay[t.date] || []).push(t));
   const days = Object.keys(byDay).sort().reverse();
@@ -241,29 +316,30 @@ function renderMonth() {
 
 function renderFixed() {
   $('#title').textContent = 'Сталі витрати';
-  const sum = state.fixed.reduce((s, f) => s + (f.amount || 0), 0);
+  const sum = M().fixed.reduce((s, f) => s + (f.amount || 0), 0);
   view.innerHTML = `
     <div class="card"><h2>Щомісяця потрібно</h2><div class="big">${money(sum)}</div></div>
-    <div class="card"><ul class="list">${state.fixed.map((f, i) => `<li data-i="${i}"><span>${esc(f.name)}</span><b>${money(f.amount || 0)}</b></li>`).join('') || '<p class="muted">Поки порожньо.</p>'}</ul>
-    <button class="btn ghost" id="addFixed">+ Додати сталу витрату</button></div>`;
+    <div class="card"><ul class="list">${M().fixed.map((f, i) => `<li data-i="${i}"><span>${esc(f.name)}</span><b>${money(f.amount || 0)}</b></li>`).join('') || '<p class="muted">Поки порожньо.</p>'}</ul>
+    ${sheetMode() ? '<p class="muted small">Сталі витрати беруться з вашої таблиці. Щоб їх змінити, відредагуйте блок «Сталі витрати» у таблиці.</p>' : '<button class="btn ghost" id="addFixed">+ Додати сталу витрату</button>'}</div>`;
+  if (sheetMode()) return;
   view.querySelectorAll('li[data-i]').forEach(li => li.onclick = () => openFixed(+li.dataset.i));
   $('#addFixed').onclick = () => openFixed(-1);
 }
 
 function renderJars() {
   $('#title').textContent = 'Відкладені гроші';
-  view.innerHTML = state.jars.map(j => {
+  view.innerHTML = M().jars.map(j => {
     const last = [...j.entries].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 4);
     return `<div class="card">
       <div class="row"><h2 style="margin:0">🐷 ${esc(j.name)}</h2>${j.goal ? `<span class="small muted">${esc(j.goal)}</span>` : ''}</div>
       <div class="big" style="margin:6px 0">${money(jarTotal(j))}</div>
       ${last.length ? `<ul class="list small">${last.map(e => `<li><span class="muted">${dayLabel(e.date)}</span><b class="${e.amount < 0 ? 'exp' : 'inc'}">${e.amount < 0 ? '−' : '+'}${money(Math.abs(e.amount))}</b></li>`).join('')}</ul>` : ''}
-      <div class="pair"><button class="btn" data-put="${esc(j.id)}">Відкласти</button><button class="btn ghost" data-take="${esc(j.id)}">Забрати</button></div>
+      ${sheetMode() && !j.canMove ? '' : `<div class="pair"><button class="btn" data-put="${esc(j.id)}">Відкласти</button><button class="btn ghost" data-take="${esc(j.id)}">Забрати</button></div>`}
     </div>`;
-  }).join('') + `<button class="btn ghost" id="addJar">+ Нова скарбничка</button>`;
+  }).join('') + (sheetMode() ? '<p class="muted small">Нову скарбничку можна додати в таблиці: блок «Назва відкладені» внизу аркуша місяця.</p>' : `<button class="btn ghost" id="addJar">+ Нова скарбничка</button>`);
   view.querySelectorAll('[data-put]').forEach(b => b.onclick = () => openJarMove(b.dataset.put, 1));
   view.querySelectorAll('[data-take]').forEach(b => b.onclick = () => openJarMove(b.dataset.take, -1));
-  $('#addJar').onclick = openNewJar;
+  if ($('#addJar')) $('#addJar').onclick = openNewJar;
 }
 
 function renderStats() {
@@ -335,6 +411,7 @@ function openTx(t) {
   let type = t.type;
   openSheet(`
     <h3>${isNew ? 'Новий запис' : 'Змінити запис'}</h3>
+    ${!isNew && t.sheet ? '<p class="muted small">Це сума за весь день з вашої таблиці.</p>' : ''}
     <div class="seg"><button id="tExp">Витрата</button><button id="tInc">Дохід</button></div>
     <div class="field"><label>Сума, ${esc(state.currency)}</label><input id="fAmt" inputmode="decimal" value="${t.amount}" placeholder="0"></div>
     <div class="field"><label>Дата</label><input id="fDate" type="date" value="${t.date}"></div>
@@ -352,6 +429,12 @@ function openTx(t) {
       if (!(amount > 0)) { $('#fAmt', sheet).focus(); return; }
       const date = $('#fDate', sheet).value || todayISO();
       const note = $('#fNote', sheet).value.trim();
+      if (sheetMode()) {
+        sheet.close();
+        if (isNew) return sheetRun('add', { date, type, amount, note });
+        if (t.date === date && t.type === type) return sheetRun('set', { date, type, amount, row: t.row });
+        return sheetRun('set', { date: t.date, type: t.type, amount: 0, row: t.row }).then(ok => ok && sheetRun('add', { date, type, amount, note }));
+      }
       if (isNew) state.transactions.push({ id: uid(), date, type, amount, note, createdAt: Date.now() });
       else {
         // запис зі старої таблиці вже врахований у залишку: якщо його змінюють, правимо точку відліку
@@ -363,6 +446,7 @@ function openTx(t) {
     const c = $('#fCancel', sheet); if (c) c.onclick = () => sheet.close();
     const d = $('#fDel', sheet); if (d) d.onclick = () => {
       if (!confirm('Видалити цей запис?')) return;
+      if (sheetMode()) { sheet.close(); return sheetRun('set', { date: t.date, type: t.type, amount: 0, row: t.row }); }
       if (!((t.createdAt || 0) > state.balanceAnchor.at)) state.balanceAnchor.amount -= signed(t);
       state.transactions = state.transactions.filter(x => x !== t);
       save(); sheet.close(); render();
@@ -390,21 +474,23 @@ function openFixed(i) {
 }
 
 function openJarMove(id, dir) {
-  const j = state.jars.find(x => x.id === id);
+  const j = M().jars.find(x => x.id === id);
+  if (sheetMode() && !j.canMove) { alert('Цю скарбничку можна змінити тільки в самій таблиці.'); return; }
   openSheet(`
     <h3>${dir > 0 ? 'Відкласти в' : 'Забрати з'} «${esc(j.name)}»</h3>
     <div class="field"><label>Сума, ${esc(state.currency)}</label><input id="fAmt" inputmode="decimal" placeholder="0"></div>
     <div class="field"><label>Дата</label><input id="fDate" type="date" value="${todayISO()}"></div>
     <button class="btn" id="fSave">Зберегти</button>
-    <button class="btn danger" id="fDelJar">Видалити скарбничку</button>
+    ${sheetMode() ? '' : '<button class="btn danger" id="fDelJar">Видалити скарбничку</button>'}
   `, () => {
     setTimeout(() => $('#fAmt', sheet).focus(), 50);
     $('#fSave', sheet).onclick = () => {
       const amount = numVal('#fAmt'); if (!(amount > 0)) return;
+      if (sheetMode()) { sheet.close(); return sheetRun('jar', { jar: j.name, date: $('#fDate', sheet).value || todayISO(), amount: dir * amount }); }
       j.entries.push({ date: $('#fDate', sheet).value || todayISO(), amount: dir * amount });
       save(); sheet.close(); render();
     };
-    $('#fDelJar', sheet).onclick = () => {
+    if ($('#fDelJar', sheet)) $('#fDelJar', sheet).onclick = () => {
       if (!confirm('Видалити скарбничку «' + j.name + '» разом з історією?')) return;
       state.jars = state.jars.filter(x => x !== j); save(); sheet.close(); render();
     };
@@ -427,38 +513,59 @@ function openNewJar() {
 }
 
 function openSettings() {
+  const sm = sheetMode();
   openSheet(`
     <h3>Налаштування</h3>
-    ${state ? `<div class="field"><label>Скільки грошей у вас зараз насправді, ${esc(state.currency)}</label><input id="fBal" inputmode="decimal" value="${Math.round(balance() * 100) / 100}"></div>
+    ${state ? `<div class="card" style="background:var(--bg)"><h2>📗 Google Таблиця</h2>
+      ${sm ? `<p class="small">Підключено. Усі зміни записуються у вашу таблицю, а зміни з таблиці зʼявляються тут.</p>
+        <button class="btn" id="fSync">Оновити дані з таблиці</button>
+        <button class="btn danger" id="fUnlink">Відключити таблицю</button>`
+      : `<p class="small muted">Вставте адресу помічника і секретний код, які ви отримали під час налаштування.</p>
+        <div class="field"><label>Адреса помічника</label><input id="fUrl" placeholder="https://script.google.com/macros/s/…/exec"></div>
+        <div class="field"><label>Секретний код</label><input id="fTok"></div>
+        <button class="btn" id="fLink">Підключити таблицю</button>`}
+    </div>` : ''}
+    ${state && !sm ? `<div class="field"><label>Скільки грошей у вас зараз насправді, зл</label><input id="fBal" inputmode="decimal" value="${Math.round(balance() * 100) / 100}"></div>
     <button class="btn ghost" id="fBalSave">Виправити залишок</button>
-    <button class="btn" id="fExport">Зберегти копію даних</button>` : ''}
+    <button class="btn ghost" id="fExport">Зберегти копію даних</button>
+    <button class="btn ghost" id="fImport">Завантажити дані з файлу</button>` : ''}
     <div class="field" style="margin-top:16px"><label>Пароль для входу (щоб входити з телефону через пошту і пароль)</label><input id="fPass" type="password" autocomplete="new-password" placeholder="щонайменше 6 символів"></div>
     <button class="btn ghost" id="fPassSave">${window.Cloud && window.Cloud.hasPassword() ? 'Змінити пароль' : 'Встановити пароль'}</button>
-    <button class="btn ghost" id="fImport">Завантажити дані з файлу</button>
     <button class="btn ghost" id="fOut">Вийти з акаунта</button>
-    ${state ? '<button class="btn danger" id="fWipe">Стерти всі мої дані</button>' : ''}
-    <p class="muted small">Ви увійшли як ${esc(window.Cloud && window.Cloud.email() || '')}. Дані зберігаються у вашому акаунті, і бачите їх тільки ви.</p>
+    <p class="muted small">Ви увійшли як ${esc(window.Cloud && window.Cloud.email() || '')}. Бачите свої дані тільки ви.</p>
   `, () => {
-    const bs = $('#fBalSave', sheet); if (bs) bs.onclick = () => {
+    const on = (id, f) => { const el = $(id, sheet); if (el) el.onclick = f; };
+    on('#fBalSave', () => {
       const v = numVal('#fBal'); if (isNaN(v)) return;
       state.balanceAnchor = { amount: v, at: Date.now() }; save(); sheet.close(); render();
-    };
-    const ex = $('#fExport', sheet); if (ex) ex.onclick = exportData;
-    $('#fPassSave', sheet).onclick = async () => {
+    });
+    on('#fExport', exportData);
+    on('#fImport', () => {
+      if (state && !confirm('Дані з файлу замінять те, що зараз у застосунку. Продовжити?')) return;
+      $('#fileInput').click();
+    });
+    on('#fLink', async () => {
+      const url = $('#fUrl', sheet).value.trim(), token = $('#fTok', sheet).value.trim();
+      if (!/^https:\/\/script\.google\.com\/.+\/exec/.test(url)) { alert('Адреса має починатися з https://script.google.com/ і закінчуватися на /exec'); return; }
+      if (!token) { alert('Вставте секретний код.'); return; }
+      const prev = state.sheet;
+      state.sheet = { url, token };
+      sheet.close();
+      const ok = await sheetRun('read', null, 'loading');
+      if (ok) { save(); alert('Готово! Таблицю підключено.'); } else { state.sheet = prev; sheetModel = null; render(); }
+    });
+    on('#fSync', () => { sheet.close(); refreshSheet(); });
+    on('#fUnlink', () => {
+      if (!confirm('Відключити таблицю? Сама таблиця не зміниться.')) return;
+      delete state.sheet; sheetModel = null; localStorage.removeItem(CACHE_KEY); save(); sheet.close(); render();
+    });
+    on('#fPassSave', async () => {
       const p = $('#fPass', sheet).value;
       if (p.length < 6) { alert('Пароль має бути не коротший за 6 символів.'); return; }
       try { await window.Cloud.setPassword(p); alert('Готово! Тепер можна входити так: пошта ' + window.Cloud.email() + ' і цей пароль.'); sheet.close(); }
       catch (e) { alert(authErrors[e.code] || 'Не вдалося встановити пароль. Спробуйте ще раз.'); }
-    };
-    $('#fImport', sheet).onclick = () => {
-      if (state && !confirm('Дані з файлу замінять те, що зараз у застосунку. Продовжити?')) return;
-      $('#fileInput').click();
-    };
-    const w = $('#fWipe', sheet); if (w) w.onclick = () => {
-      if (!confirm('Точно стерти всі ваші дані? Без копії їх не повернути.')) return;
-      window.Cloud.wipe().then(() => { state = null; sheet.close(); render(); });
-    };
-    $('#fOut', sheet).onclick = () => { sheet.close(); window.Cloud.signOut(); };
+    });
+    on('#fOut', () => { sheet.close(); window.Cloud.signOut(); });
   });
 }
 

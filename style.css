@@ -138,3 +138,10 @@ dialog h3 { margin: 0 0 14px; }
 
 .empty { text-align: center; padding: 40px 10px; }
 .empty .big { font-size: 48px; }
+
+.sheet-status {
+  position: fixed; left: 12px; right: 12px; top: calc(56px + env(safe-area-inset-top)); z-index: 7;
+  background: var(--card); border-radius: 12px; padding: 10px 14px; font-size: 14px;
+  box-shadow: 0 4px 14px rgba(0,0,0,.15); max-width: 616px; margin: 0 auto;
+}
+.sheet-status.err { color: var(--neg); cursor: pointer; }
