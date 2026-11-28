@@ -100,9 +100,10 @@ async function sheetRun(action, payload, busy) {
 function refreshSheet() { if (sheetMode()) sheetRun('read', null, 'loading'); }
 function renderStatus() {
   let el = $('#sheetStatus');
-  if (!el) { el = document.createElement('div'); el.id = 'sheetStatus'; el.className = 'sheet-status'; document.body.appendChild(el); }
-  const txt = { loading: 'Оновлюю дані з таблиці…', saving: 'Записую в таблицю…', error: '⚠️ ' + sheetError + ' Натисніть, щоб спробувати ще раз.' }[sheetStatus] || '';
+  if (!el) { el = document.createElement('div'); el.id = 'sheetStatus'; el.className = 'sync-pill'; $('.top').insertBefore(el, $('#settingsBtn')); }
+  const txt = { loading: 'Синхронізація', saving: 'Зберігаю', error: 'Помилка звʼязку' }[sheetStatus] || '';
   el.textContent = txt; el.style.display = txt ? '' : 'none';
+  el.title = sheetStatus === 'error' ? sheetError + ' Натисніть, щоб спробувати ще раз.' : 'Дані звіряються з вашою Google Таблицею';
   el.classList.toggle('err', sheetStatus === 'error');
   el.onclick = sheetStatus === 'error' ? refreshSheet : null;
 }

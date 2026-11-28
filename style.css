@@ -139,12 +139,7 @@ dialog h3 { margin: 0 0 14px; }
 .empty { text-align: center; padding: 40px 10px; }
 .empty .big { font-size: 48px; }
 
-.sheet-status {
-  position: fixed; left: 12px; right: 12px; top: calc(56px + env(safe-area-inset-top)); z-index: 7;
-  background: var(--card); border-radius: 12px; padding: 10px 14px; font-size: 14px;
-  box-shadow: 0 4px 14px rgba(0,0,0,.15); max-width: 616px; margin: 0 auto;
-}
-.sheet-status.err { color: var(--neg); cursor: pointer; }
+
 
 /* ===== Теми оформлення (вибір у налаштуваннях) ===== */
 /* 1. Неон: темна, фіолетово-бірюзова, «скляні» картки */
@@ -342,7 +337,6 @@ html[data-skin="sunset"] dialog { background: #251829; }
   dialog { border-radius: 20px; margin: auto; max-width: 480px; padding: 24px; }
   dialog[open] { animation: pop .15s ease-out; }
   @keyframes pop { from { transform: scale(.97); opacity: 0; } to { transform: none; opacity: 1; } }
-  .sheet-status { left: 264px; right: 32px; top: 76px; }
   .btn:hover { filter: brightness(1.08); }
 }
 @media (min-width: 900px) and (max-width: 1100px) {
@@ -351,3 +345,19 @@ html[data-skin="sunset"] dialog { background: #251829; }
 @media (min-width: 900px) {
   main:not([data-tab]) .card.empty, main[data-tab=""] .card.empty { max-width: 460px; margin: 60px auto; padding: 32px; }
 }
+
+/* маленький індикатор синхронізації в заголовку */
+.top { gap: 10px; }
+.top h1 { margin-right: auto; }
+.sync-pill {
+  display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: var(--muted);
+  padding: 5px 11px 5px 9px; border-radius: 999px; background: var(--line); white-space: nowrap;
+}
+.sync-pill::before {
+  content: ''; width: 10px; height: 10px; border-radius: 50%;
+  border: 2px solid var(--muted); border-top-color: var(--accent); animation: spin .8s linear infinite;
+}
+.sync-pill.err { color: var(--neg); cursor: pointer; }
+.sync-pill.err::before { animation: none; border: 0; width: 8px; height: 8px; background: var(--neg); }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (min-width: 900px) { .top .icon-btn { margin-right: 190px; } }
