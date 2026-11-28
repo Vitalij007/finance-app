@@ -204,8 +204,11 @@ function render() {
   $('.tabs').style.display = showChrome ? '' : 'none';
   $('#addBtn').style.display = showChrome && tab !== 'fixed' && tab !== 'jars' ? '' : 'none';
   $('#settingsBtn').style.display = auth === 'in' ? '' : 'none';
+  document.body.classList.toggle('chrome', showChrome);
+  if (!showChrome) view.dataset.tab = '';
   if (auth !== 'in') return renderAuth();
   if (!state) return renderWelcome();
+  view.dataset.tab = tab;
   ({ home: renderHome, month: renderMonth, fixed: renderFixed, jars: renderJars, stats: renderStats })[tab]();
   window.scrollTo(0, 0);
 }
@@ -317,18 +320,20 @@ function renderMonth() {
       <div class="card"><div class="label">Прийшло</div><div class="val inc">+${money(inc)}</div></div>
       <div class="card"><div class="label">Пішло</div><div class="val exp">−${money(exp)}</div></div>
     </div>
-    <div class="card row"><span class="label">Різниця за місяць</span><b class="${inc - exp < 0 ? 'exp' : 'inc'}">${inc - exp < 0 ? '−' : '+'}${money(Math.abs(inc - exp))}</b></div>
-    <div class="card"><h2>Записи по днях</h2>
+    <div class="card row month-diff"><span class="label">Різниця за місяць</span><b class="${inc - exp < 0 ? 'exp' : 'inc'}">${inc - exp < 0 ? '−' : '+'}${money(Math.abs(inc - exp))}</b></div>
+    <div class="card month-days"><h2>Записи по днях</h2>
       ${days.length ? days.map(d => {
         const tt = totals(byDay[d]);
         return `<div class="day-head row"><span>${dayLabel(d)}</span><span class="small muted">${tt.inc ? '+' + money(tt.inc) + ' ' : ''}${tt.exp ? '−' + money(tt.exp) : ''}</span></div>
           <ul class="list">${byDay[d].map(t => `<li data-id="${esc(t.id)}"><span>${t.note ? esc(t.note) : (t.type === 'income' ? 'Дохід' : 'Витрата')}</span><b class="${t.type === 'income' ? 'inc' : 'exp'}">${t.type === 'income' ? '+' : '−'}${money(t.amount)}</b></li>`).join('')}</ul>`;
       }).join('') : '<p class="muted">У цьому місяці записів немає.</p>'}
     </div>
+    <div class="month-side">
     ${extraList('Незаплановані витрати', ex.unplanned)}
     ${extraList('Сталі витрати цього місяця', ex.fixed)}
     ${extraList('Нотатки', ex.notes)}
-    ${extraList('План на місяць', ex.plan)}`;
+    ${extraList('План на місяць', ex.plan)}
+    </div>`;
   $('#prevM').onclick = () => { monthCursor = shiftMonth(ym, -1); render(); };
   $('#nextM').onclick = () => { monthCursor = shiftMonth(ym, 1); render(); };
   bindTxRows();
@@ -615,6 +620,10 @@ $('#fileInput').onchange = async e => {
 };
 
 $('#addBtn').onclick = () => openTx(null);
+document.addEventListener('keydown', e => {
+  if (sheet.open || e.metaKey || e.ctrlKey || /input|textarea/i.test(document.activeElement.tagName)) return;
+  if ((e.key === 'n' || e.key === 'т' || e.key === '+') && document.body.classList.contains('chrome')) { e.preventDefault(); openTx(null); }
+});
 $('#settingsBtn').onclick = openSettings;
 document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => { tab = b.dataset.tab; if (tab === 'month') monthCursor = todayISO().slice(0, 7); render(); });
 
