@@ -60,12 +60,20 @@ function loadSheetCache() {
   try { const c = JSON.parse(localStorage.getItem(CACHE_KEY)); if (c && c.url === state.sheet.url) sheetModel = buildSheetModel(c.data); } catch (e) {}
 }
 async function sheetCall(action, payload) {
-  const r = await fetch(state.sheet.url, {
-    method: 'POST', redirect: 'follow',
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 60000);
+  let r;
+  try {
+    r = await fetch(state.sheet.url, {
+    method: 'POST', redirect: 'follow', signal: ctl.signal,
     headers: { 'Content-Type': 'text/plain;charset=utf-8' },
     body: JSON.stringify(Object.assign({ token: state.sheet.token, action }, payload || {}))
-  });
-  const j = await r.json();
+    });
+  } catch (e) {
+    throw new Error(e.name === 'AbortError' ? 'Таблиця не відповідає.' : 'Немає звʼязку з помічником таблиці. Перевірте адресу і доступ «Усі».');
+  } finally { clearTimeout(timer); }
+  let j;
+  try { j = await r.json(); } catch (e) { throw new Error('Помічник відповів не так, як треба. Перевірте, що адреса закінчується на /exec і доступ «Усі».'); }
   if (!j.ok) throw new Error(j.error === 'token' ? 'Неправильний секретний код помічника.' : j.error);
   sheetModel = buildSheetModel(j.data);
   try { localStorage.setItem(CACHE_KEY, JSON.stringify({ url: state.sheet.url, data: j.data })); } catch (e) {}
