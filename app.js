@@ -6,6 +6,13 @@ const view = $('#view');
 const sheet = $('#sheet');
 
 // auth: 'loading' | 'setup' | 'out' | 'in' | 'error'
+const SKINS = [['', 'Звичайна', 'linear-gradient(135deg,#257de0,#f4f5f7)'], ['neon', 'Неон', 'linear-gradient(135deg,#7c3aed,#0891b2)'], ['gold', 'Преміум', 'linear-gradient(135deg,#0b1220,#d4a64a)'], ['fresh', 'Свіжа', 'linear-gradient(135deg,#16a34a,#eef5f0)'], ['warm', 'Тепла', 'linear-gradient(135deg,#e98a5b,#fbf4ea)']];
+function applySkin(sk) {
+  if (sk) document.documentElement.dataset.skin = sk; else delete document.documentElement.dataset.skin;
+  try { localStorage.setItem('moi-finansy-skin', sk || ''); } catch (e) {}
+}
+applySkin(localStorage.getItem('moi-finansy-skin') || '');
+
 let auth = 'loading';
 let authMsg = '';
 let state = null;
@@ -124,6 +131,7 @@ window.App = {
     const hadSheet = sheetMode() ? state.sheet.url : null;
     state = data && data.app === 'moi-finansy' ? Object.assign(emptyState(), data) : null;
     auth = 'in';
+    if (state && state.skin !== undefined) applySkin(state.skin);
     if (sheetMode()) {
       if (!sheetModel) loadSheetCache();
       if (hadSheet !== state.sheet.url) { render(); return refreshSheet(); }
@@ -524,7 +532,9 @@ function openSettings() {
   const sm = sheetMode();
   openSheet(`
     <h3>Налаштування</h3>
-    ${state ? `<div class="card" style="background:var(--bg)"><h2>📗 Google Таблиця</h2>
+    ${state ? `<div class="label">Оформлення</div>
+    <div class="skins">${SKINS.map(([k, n, g]) => `<button data-skin-pick="${k}" class="${(document.documentElement.dataset.skin || '') === k ? 'on' : ''}"><i style="background:${g}"></i>${n}</button>`).join('')}</div>
+    <div class="card" style="background:var(--bg);margin-top:12px"><h2>📗 Google Таблиця</h2>
       ${sm ? `<p class="small">Підключено. Усі зміни записуються у вашу таблицю, а зміни з таблиці зʼявляються тут.</p>
         <button class="btn" id="fSync">Оновити дані з таблиці</button>
         <button class="btn danger" id="fUnlink">Відключити таблицю</button>`
@@ -543,6 +553,10 @@ function openSettings() {
     <p class="muted small">Ви увійшли як ${esc(window.Cloud && window.Cloud.email() || '')}. Бачите свої дані тільки ви.</p>
   `, () => {
     const on = (id, f) => { const el = $(id, sheet); if (el) el.onclick = f; };
+    sheet.querySelectorAll('[data-skin-pick]').forEach(b => b.onclick = () => {
+      const k = b.dataset.skinPick; applySkin(k); state.skin = k; save();
+      sheet.querySelectorAll('[data-skin-pick]').forEach(x => x.classList.toggle('on', x === b));
+    });
     on('#fBalSave', () => {
       const v = numVal('#fBal'); if (isNaN(v)) return;
       state.balanceAnchor = { amount: v, at: Date.now() }; save(); sheet.close(); render();

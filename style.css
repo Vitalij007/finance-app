@@ -145,3 +145,66 @@ dialog h3 { margin: 0 0 14px; }
   box-shadow: 0 4px 14px rgba(0,0,0,.15); max-width: 616px; margin: 0 auto;
 }
 .sheet-status.err { color: var(--neg); cursor: pointer; }
+
+/* ===== Теми оформлення (вибір у налаштуваннях) ===== */
+/* 1. Неон: темна, фіолетово-бірюзова, «скляні» картки */
+html[data-skin="neon"] {
+  color-scheme: dark;
+  --bg: #0d0b1e; --card: rgba(255,255,255,.06); --text: #f3f0ff; --muted: #a59fc9; --line: rgba(255,255,255,.09);
+  --accent: #8b5cf6; --income: #2dd4bf; --expense: #f472b6; --pos: #2dd4bf; --neg: #f472b6; --radius: 22px;
+}
+html[data-skin="neon"] body { background: radial-gradient(1200px 600px at 10% -10%, #3b1d7a 0%, transparent 60%), radial-gradient(900px 500px at 110% 10%, #0f4c5c 0%, transparent 55%), #0d0b1e; background-attachment: fixed; }
+html[data-skin="neon"] .top { background: transparent; backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); }
+html[data-skin="neon"] .card { border: 1px solid rgba(255,255,255,.08); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
+html[data-skin="neon"] main > .card:first-child { background: linear-gradient(135deg, #7c3aed 0%, #2563eb 55%, #0891b2 100%); border: 0; box-shadow: 0 12px 40px rgba(124,58,237,.35); }
+html[data-skin="neon"] main > .card:first-child h2, html[data-skin="neon"] main > .card:first-child .muted { color: rgba(255,255,255,.8); }
+html[data-skin="neon"] .fab { background: linear-gradient(135deg, #8b5cf6, #06b6d4); box-shadow: 0 8px 24px rgba(139,92,246,.5); }
+html[data-skin="neon"] .tabs { background: rgba(13,11,30,.85); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); }
+html[data-skin="neon"] .btn { background: linear-gradient(135deg, #8b5cf6, #6366f1); }
+html[data-skin="neon"] .btn.ghost { background: rgba(255,255,255,.08); }
+html[data-skin="neon"] dialog { background: #17132e; }
+
+/* 2. Преміум: темно-синя з золотом */
+html[data-skin="gold"] {
+  color-scheme: dark;
+  --bg: #0b1220; --card: #121b2e; --text: #eef2f8; --muted: #8a97ad; --line: #1f2a40;
+  --accent: #d4a64a; --income: #6fcf97; --expense: #e58e73; --pos: #6fcf97; --neg: #e58e73; --radius: 14px;
+}
+html[data-skin="gold"] .big, html[data-skin="gold"] .val { font-family: "New York", "Iowan Old Style", Georgia, serif; font-weight: 600; letter-spacing: 0; }
+html[data-skin="gold"] main > .card:first-child { background: linear-gradient(160deg, #1a2540 0%, #0f1729 100%); border: 1px solid rgba(212,166,74,.35); }
+html[data-skin="gold"] main > .card:first-child .big { color: #f3d48b; }
+html[data-skin="gold"] .card h2 { text-transform: uppercase; letter-spacing: .08em; font-size: 12px; }
+html[data-skin="gold"] .fab { background: linear-gradient(135deg, #f3d48b, #c4902f); color: #0b1220; }
+html[data-skin="gold"] .btn { background: #d4a64a; color: #0b1220; }
+html[data-skin="gold"] .btn.ghost { background: #1f2a40; color: var(--text); }
+html[data-skin="gold"] .tabs { background: #0e1626; }
+html[data-skin="gold"] .tabs button.active { color: #f3d48b; }
+
+/* 3. Свіжа: світла, зелена, великі цифри */
+html[data-skin="fresh"] {
+  color-scheme: light;
+  --bg: #eef5f0; --card: #ffffff; --text: #10231a; --muted: #5d7366; --line: #e1ebe4;
+  --accent: #16a34a; --income: #16a34a; --expense: #ea580c; --pos: #15803d; --neg: #c2410c; --radius: 24px;
+}
+html[data-skin="fresh"] main > .card:first-child { background: #16a34a; color: #fff; box-shadow: 0 10px 30px rgba(22,163,74,.3); }
+html[data-skin="fresh"] main > .card:first-child h2, html[data-skin="fresh"] main > .card:first-child .muted { color: rgba(255,255,255,.85); }
+html[data-skin="fresh"] main > .card:first-child .big { font-size: 44px; }
+html[data-skin="fresh"] .card { box-shadow: 0 2px 10px rgba(16,35,26,.05); }
+html[data-skin="fresh"] .fab { background: #10231a; }
+
+/* 4. Тепла: кремова, персикова, м'яка */
+html[data-skin="warm"] {
+  color-scheme: light;
+  --bg: #fbf4ea; --card: #fffaf3; --text: #3b2a1e; --muted: #8b715d; --line: #efe1cf;
+  --accent: #e07a3f; --income: #3f8f6b; --expense: #d9603b; --pos: #2f7a58; --neg: #c4502b; --radius: 26px;
+}
+html[data-skin="warm"] main > .card:first-child { background: linear-gradient(135deg, #f6b98a 0%, #e98a5b 100%); color: #3b1f0e; }
+html[data-skin="warm"] main > .card:first-child h2, html[data-skin="warm"] main > .card:first-child .muted { color: rgba(59,31,14,.75); }
+html[data-skin="warm"] .card { border: 1px solid #f1e3d0; }
+html[data-skin="warm"] .fab { background: #3b2a1e; }
+html[data-skin="warm"] .tabs { background: #fffaf3; }
+.list li > b, .list li > span:last-child { white-space: nowrap; }
+.skins { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin: 8px 0 4px; }
+.skins button { border: 2px solid var(--line); border-radius: 12px; padding: 10px 2px 6px; background: var(--card); font-size: 11px; display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.skins button.on { border-color: var(--accent); }
+.skins i { width: 26px; height: 26px; border-radius: 50%; display: block; }
