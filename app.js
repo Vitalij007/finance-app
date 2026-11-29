@@ -55,6 +55,7 @@ function buildSheetModel(data) {
     }
     const e = {};
     ['unplanned', 'fixed', 'notes', 'plan'].forEach(k => { if (m[k] && m[k].length) e[k] = m[k]; });
+    if (m.planTotal) e.planTotal = m.planTotal;
     if (Object.keys(e).length) extras[m.month] = e;
     if (m.fixed && m.fixed.length) fixed = m.fixed;
     for (const [name, entries] of Object.entries(m.jars || {})) jarsLatest[name] = { month: m.month, entries };
@@ -164,7 +165,7 @@ const money = n => nf.format(Math.round(n * 100) / 100) + ' зл';
 const signed = t => (t.type === 'income' ? 1 : -1) * t.amount;
 
 function balance() {
-  if (sheetMode()) return sheetModel.balance;
+  if (sheetMode() && sheetModel) return sheetModel.balance;
   const a = state.balanceAnchor;
   return a.amount + state.transactions.filter(t => (t.createdAt || 0) > a.at).reduce((s, t) => s + signed(t), 0);
 }
@@ -199,6 +200,7 @@ function jarTotal(j) { return j.entries.reduce((s, e) => s + e.amount, 0); }
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 /* ---------- екрани ---------- */
+let lastView = '';
 function render() {
   document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
   const showChrome = auth === 'in' && !!state;
@@ -210,8 +212,11 @@ function render() {
   if (auth !== 'in') return renderAuth();
   if (!state) return renderWelcome();
   view.dataset.tab = tab;
+  const y = window.scrollY, same = lastView === tab + '|' + monthCursor;
   ({ home: renderHome, month: renderMonth, fixed: renderFixed, jars: renderJars, stats: renderStats })[tab]();
-  window.scrollTo(0, 0);
+  // оновлення того самого екрана не підкидає сторінку вгору
+  window.scrollTo(0, same ? y : 0);
+  lastView = tab + '|' + monthCursor;
 }
 
 const ua = navigator.userAgent;
@@ -279,7 +284,6 @@ function renderHome() {
   const { inc, exp } = totals(monthTx(ym));
   const fixedSum = M().fixed.reduce((s, f) => s + (f.amount || 0), 0);
   const recent = [...M().transactions].sort((a, b) => b.date.localeCompare(a.date) || (b.createdAt || 0) - (a.createdAt || 0)).slice(0, 6);
-  const plan = (M().monthExtras[ym] || {}).plan;
   const jarsSum = M().jars.reduce((s, j) => s + jarTotal(j), 0);
   view.innerHTML = `
     <div class="card">
@@ -292,12 +296,13 @@ function renderHome() {
       <div class="card"><div class="label">Пішло за ${monthName(ym).split(' ')[0]}</div><div class="val exp">−${money(exp)}</div></div>
     </div>
     ${fixedSum ? `<div class="card row"><div><div class="label">Сталі витрати щомісяця</div><div class="val">${money(fixedSum)}</div></div><button class="link-btn" id="goFixed">Деталі ›</button></div>` : ''}
-    ${plan ? `<div class="card"><h2>План на місяць</h2><ul class="list">${plan.map(p => `<li><span>${esc(p.name)}</span><b>${esc(p.amount ?? '')}</b></li>`).join('')}</ul></div>` : ''}
+    ${planCard(ym)}
     <div class="card"><h2>Останні записи</h2>
       ${recent.length ? `<ul class="list">${recent.map(txRow).join('')}</ul>` : '<p class="muted">Ще немає записів. Натисніть «+», щоб додати.</p>'}
     </div>`;
   const gf = $('#goFixed'); if (gf) gf.onclick = () => { tab = 'fixed'; render(); };
   bindTxRows();
+  bindPlan();
 }
 
 function renderMonth() {
@@ -330,14 +335,120 @@ function renderMonth() {
       }).join('') : '<p class="muted">У цьому місяці записів немає.</p>'}
     </div>
     <div class="month-side">
+    ${planCard(ym)}
     ${extraList('Незаплановані витрати', ex.unplanned)}
     ${extraList('Сталі витрати цього місяця', ex.fixed)}
     ${extraList('Нотатки', ex.notes)}
-    ${extraList('План на місяць', ex.plan)}
     </div>`;
   $('#prevM').onclick = () => { monthCursor = shiftMonth(ym, -1); render(); };
   $('#nextM').onclick = () => { monthCursor = shiftMonth(ym, 1); render(); };
   bindTxRows();
+  bindPlan();
+}
+
+/* ---------- план на місяць ---------- */
+const planOf = ym => ((M().monthExtras[ym] || {}).plan || []);
+const planNum = a => { if (typeof a === 'number') return a; const t = String(a || '').replace(/[^\d,]/g, '').replace(',', '.'); return t ? Number(t) : 0; };
+const planAmt = a => (a === '' || a == null) ? '' : (typeof a === 'number' || /^[\d\s.,]+$/.test(String(a).trim())) ? money(planNum(a)) : String(a);
+function prevPlan(ym) {
+  for (let k = 1; k <= 12; k++) { const p = planOf(shiftMonth(ym, -k)); if (p.length) return p; }
+  return [];
+}
+function planCard(ym) {
+  const plan = planOf(ym);
+  const mn = monthName(ym).split(' ')[0];
+  if (!plan.length) return `<div class="card plan-card" data-ym="${ym}"><h2>План на ${esc(mn)}</h2>
+    <p class="muted small">План ще не складено. Запишіть, що хочете зробити з грошима цього місяця, і відмічайте виконане.</p>
+    <button class="btn" data-plan-edit>Скласти план</button></div>`;
+  const done = plan.filter(p => p.done).length;
+  const total = plan.reduce((s, p) => s + planNum(p.amount), 0);
+  const pct = Math.round(done / plan.length * 100);
+  return `<div class="card plan-card ${done === plan.length ? 'all-done' : ''}" data-ym="${ym}">
+    <div class="row"><h2>План на ${esc(mn)}</h2><button class="link-btn" data-plan-edit>Змінити</button></div>
+    <div class="plan-progress"><div class="plan-bar"><i style="width:${pct}%"></i></div><span class="small muted">Виконано ${done} з ${plan.length}</span></div>
+    <ul class="list plan-list">${plan.map((p, i) => `<li class="${p.done ? 'done' : ''}" data-plan-i="${i}">
+      <span class="check" aria-hidden="true">${p.done ? '✓' : ''}</span><span class="pname">${esc(p.name)}</span><b>${esc(planAmt(p.amount))}</b></li>`).join('')}</ul>
+    ${total ? `<div class="row plan-total"><span class="muted small">Разом</span><b>${money(total)}</b></div>` : ''}
+  </div>`;
+}
+function bindPlan() {
+  view.querySelectorAll('.plan-card').forEach(card => {
+    const ym = card.dataset.ym;
+    card.querySelectorAll('[data-plan-edit]').forEach(b => b.onclick = () => openPlanEdit(ym));
+    card.querySelectorAll('li[data-plan-i]').forEach(li => li.onclick = () => togglePlan(ym, +li.dataset.planI));
+  });
+}
+const planTimers = {};
+function savePlan(ym, items, now) {
+  const model = M();
+  model.monthExtras[ym] = model.monthExtras[ym] || {};
+  model.monthExtras[ym].plan = items;
+  if (!sheetMode()) { save(); render(); return; }
+  render();
+  // кілька швидких галочок поспіль відправляємо в таблицю одним разом
+  clearTimeout(planTimers[ym]);
+  planTimers[ym] = setTimeout(() => sheetRun('plan', { month: ym, items: planOf(ym) }), now ? 0 : 900);
+}
+function togglePlan(ym, i) {
+  const items = planOf(ym).map(p => Object.assign({}, p));
+  const it = items[i]; if (!it) return;
+  it.done = !it.done;
+  savePlan(ym, items);
+  if (it.done) celebrate(it, items.every(p => p.done));
+}
+function openPlanEdit(ym) {
+  let rows = planOf(ym).map(p => Object.assign({}, p));
+  const prev = prevPlan(ym);
+  if (!rows.length) rows = [{ name: '', amount: '' }];
+  const draw = () => {
+    $('#planRows', sheet).innerHTML = rows.map((r, i) => `<div class="plan-edit-row" data-i="${i}">
+      <input class="pn" value="${esc(r.name)}" placeholder="Що зробити, напр. відкласти на машину">
+      <input class="pa" value="${esc(r.amount)}" inputmode="decimal" placeholder="Сума">
+      <button class="icon-btn" data-del="${i}" aria-label="Прибрати пункт">×</button></div>`).join('');
+    sheet.querySelectorAll('[data-del]').forEach(b => b.onclick = () => { collect(); rows.splice(+b.dataset.del, 1); if (!rows.length) rows.push({ name: '', amount: '' }); draw(); });
+  };
+  const collect = () => sheet.querySelectorAll('.plan-edit-row').forEach((el, i) => { rows[i].name = $('.pn', el).value; rows[i].amount = $('.pa', el).value; });
+  openSheet(`
+    <h3>План на ${esc(monthName(ym))}</h3>
+    <p class="muted small">Кожен рядок це один пункт. Сума не обовʼязкова.</p>
+    <div id="planRows"></div>
+    <button class="btn ghost" id="planAdd">+ Додати пункт</button>
+    ${prev.length ? '<button class="btn ghost" id="planCopy">Взяти план з минулого місяця</button>' : ''}
+    <button class="btn" id="planSave">Зберегти план</button>
+  `, () => {
+    draw();
+    $('#planAdd', sheet).onclick = () => { collect(); rows.push({ name: '', amount: '' }); draw(); $('.plan-edit-row:last-child .pn', sheet).focus(); };
+    const cp = $('#planCopy', sheet);
+    if (cp) cp.onclick = () => { rows = prev.map(p => ({ name: p.name, amount: p.amount, done: false })); draw(); };
+    $('#planSave', sheet).onclick = () => {
+      collect();
+      const items = rows.filter(r => r.name.trim()).map(r => ({ name: r.name.trim(), amount: String(r.amount).trim(), done: !!r.done }));
+      sheet.close();
+      savePlan(ym, items, true);
+    };
+  });
+}
+
+/* ---------- вітання, коли пункт виконано ---------- */
+const CHEERS = ['Так тримати!', 'Чудова робота!', 'Ще один крок до мети!', 'Ви молодець!', 'Гроші під контролем!', 'Супер, рухаємось далі!'];
+function celebrate(item, all) {
+  document.querySelectorAll('.cheer').forEach(x => x.remove());
+  const el = document.createElement('div');
+  el.className = 'cheer' + (all ? ' big' : '');
+  const colors = ['#a78bfa', '#22d3ee', '#f472b6', '#facc15', '#34d399', '#fb923c'];
+  const bits = Array.from({ length: all ? 70 : 36 }, () => {
+    const x = (Math.random() * 2 - 1) * (all ? 48 : 34), y = -(20 + Math.random() * (all ? 60 : 40)), r = Math.random() * 720 - 360;
+    return `<i style="--x:${x}vw;--y:${y}vh;--r:${r}deg;--d:${(Math.random() * .25).toFixed(2)}s;background:${colors[Math.floor(Math.random() * colors.length)]}"></i>`;
+  }).join('');
+  el.innerHTML = `<div class="confetti">${bits}</div><div class="cheer-box">
+    <div class="cheer-emoji">${all ? '🏆' : '🎉'}</div>
+    <div class="cheer-title">${all ? 'Весь план виконано!' : 'Вітаю!'}</div>
+    <div class="cheer-text">${all ? 'Ви закрили всі пункти цього місяця. Неймовірно!' : `«${esc(item.name)}» виконано. ${CHEERS[Math.floor(Math.random() * CHEERS.length)]}`}</div></div>`;
+  document.body.appendChild(el);
+  try { navigator.vibrate && navigator.vibrate(all ? [40, 60, 40, 60, 80] : 40); } catch (e) {}
+  const close = () => { el.classList.add('out'); setTimeout(() => el.remove(), 300); };
+  el.onclick = close;
+  setTimeout(close, all ? 4200 : 2600);
 }
 
 function renderFixed() {

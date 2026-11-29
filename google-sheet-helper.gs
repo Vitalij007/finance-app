@@ -28,6 +28,7 @@ function handle_(p) {
       case 'add': addAmount_(p.date, p.type, Number(p.amount), p.note || ''); break;
       case 'set': setAmount_(p.date, p.type, Number(p.amount), Number(p.row) || 0); break;
       case 'jar': jarMove_(p.jar, p.date, Number(p.amount)); break;
+      case 'plan': planSet_(p.month, p.items || []); break;
       default: return out_({ ok: false, error: 'action' });
     }
     SpreadsheetApp.flush();
@@ -140,8 +141,8 @@ function readMonth_(ms) {
   });
 
   const res = { month: ms.ym, sheet: ms.sh.getName(), startBalance: num_(cell(1, 3)), days,
-                fixed: [], unplanned: [], notes: [], plan: [], jars: {} };
-  let sec = null, side = null;
+                fixed: [], unplanned: [], notes: [], plan: [], planTotal: '', jars: {} };
+  let sec = null, side = null, inPlan = false;
   for (let i = 38; i < v.length; i++) {
     const b = str_(cell(i, 1)), c = cell(i, 2), e = cell(i, 4), f = cell(i, 5);
     if (b) {
@@ -163,9 +164,59 @@ function readMonth_(ms) {
       res.jars[side].push({ date: iso_(e), amount: num_(f) || 0 });
     }
     const h = str_(cell(i, 7));
-    if (h && !/^План/i.test(h)) res.plan.push({ name: h, amount: String(cell(i, 9)) });
+    if (/^План/i.test(h)) inPlan = true;
+    else if (inPlan && /^Тотал/i.test(h)) { inPlan = false; res.planTotal = String(cell(i, 9)); }
+    else if (inPlan && h) res.plan.push(planItem_(h, cell(i, 9)));
   }
   return res;
+}
+
+/* ---------- план на місяць ---------- */
+// Пункт плану в таблиці: «✅ 1. Назва» у стовпці H, сума у стовпці J. Галочка = пункт виконано.
+const DONE_MARK = '✅ ';
+function planItem_(h, amount) {
+  const done = h.indexOf('✅') === 0;
+  const name = h.replace(/^✅\s*/, '').replace(/^\d+\.\s*/, '').trim();
+  return { name, amount: amount === '' || amount === null ? '' : String(amount), done };
+}
+function planNum_(a) {
+  if (typeof a === 'number') return a;
+  const t = String(a || '').replace(/[^\d,]/g, '').replace(',', '.');
+  return t ? Number(t) : 0;
+}
+function planFmt_(n, dots) { const t = String(Math.round(n)); return (dots ? t.replace(/\B(?=(\d{3})+(?!\d))/g, '.') : t) + ' зл'; }
+/** Знаходить блок плану: рядок заголовка і рядок «Тотал» (рахуються з 1) */
+function planBlock_(sh) {
+  const v = sh.getDataRange().getValues();
+  let head = 0, total = 0, last = 0;
+  for (let i = 38; i < v.length; i++) {
+    const h = str_(v[i][7]);
+    if (h || v[i][8] !== '' && v[i][8] != null || v[i][9] !== '' && v[i][9] != null) last = i + 1;
+    if (!head && /^План/i.test(h)) head = i + 1;
+    else if (head && !total && /^Тотал/i.test(h)) total = i + 1;
+  }
+  if (head && !total) { total = head; for (let r = head + 1; r <= v.length && str_((v[r - 1] || [])[7]); r++) total = r; }
+  return { head, total, last };
+}
+function planSet_(month, items) {
+  const d = parseDate_(String(month || '') + '-01');
+  const ms = monthSheetOrCreate_(d.y, d.m);
+  const sh = ms.sh;
+  let { head, total, last } = planBlock_(sh);
+  if (!head) { head = Math.max(48, last + 2); total = head; sh.getRange(head, 8).setValue('План на місяць '); }
+  if (total > head) sh.getRange(head + 1, 8, total - head, 3).clearContent();
+  items = items.filter(it => it && String(it.name || '').trim());
+  let sum = 0, any = false;
+  items.forEach((it, k) => {
+    const name = String(it.name).trim().replace(/^✅\s*/, '').replace(/^\d+\.\s*/, '');
+    let amount = String(it.amount == null ? '' : it.amount).trim();
+    if (/^[\d\s.,]+$/.test(amount)) amount = planFmt_(planNum_(amount));
+    if (amount) { sum += planNum_(amount); any = true; }
+    sh.getRange(head + 1 + k, 8).setValue((it.done ? DONE_MARK : '') + (k + 1) + '. ' + name);
+    sh.getRange(head + 1 + k, 10).setValue(amount);
+  });
+  sh.getRange(head + 1 + items.length, 8).setValue('Тотал грошей ');
+  sh.getRange(head + 1 + items.length, 10).setValue(any ? planFmt_(sum, true) : '');
 }
 
 /* ---------- запис ---------- */
@@ -238,9 +289,11 @@ function createMonth_(y, m) {
   // залишок на початок = залишок останнього дня попереднього місяця
   const pv = prev.sh.getRange(1, 1, 45, 4).getValues();
   const pRows = dayRows_(pv, prev).filter(r => r.day <= daysIn_(prev.y, prev.m));
-  const lastBal = pRows.length ? pv[pRows[pRows.length - 1].row - 1][3] : '';
+  const lastRow = pRows.length ? pRows[pRows.length - 1].row : 0;
+  const lastBal = lastRow ? pv[lastRow - 1][3] : '';
   sh.getRange(2, 1).setValue('Фінанси на ' + Utilities.formatDate(new Date(y, m - 1, 0), Session.getScriptTimeZone(), 'dd.MM'));
-  if (typeof lastBal === 'number') sh.getRange(2, 4).setValue(lastBal);
+  // залишок на початок береться з попереднього аркуша формулою, тож змінюється разом з ним
+  if (typeof lastBal === 'number') sh.getRange(2, 4).setFormula("='" + prev.sh.getName() + "'!D" + lastRow);
   dayRows_(v, ms).forEach(r => {
     sh.getRange(r.row, 2, 1, 2).clearContent().clearNote();
     if (r.day <= daysIn_(y, m)) sh.getRange(r.row, 1).setValue(new Date(y, m - 1, r.day)).setNumberFormat('dd.mm');
@@ -253,6 +306,9 @@ function createMonth_(y, m) {
     if (/^Не заплан/i.test(es)) { side = 'u'; continue; }
     if (/^Тотал/i.test(es)) side = null;
     if (side === 'u') sh.getRange(i + 1, 5, 1, 2).clearContent();
+    // план копіюється з минулого місяця, але без галочок «виконано»
+    const h = str_(all2[i][7]);
+    if (h.indexOf('✅') === 0) sh.getRange(i + 1, 8).setValue(h.replace(/^✅\s*/, ''));
   }
   return ms;
 }
