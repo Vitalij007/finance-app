@@ -354,47 +354,147 @@ function prevPlan(ym) {
   for (let k = 1; k <= 12; k++) { const p = planOf(shiftMonth(ym, -k)); if (p.length) return p; }
   return [];
 }
+const planTarget = p => planNum(p.amount);
+const planGot = p => Math.max(0, Number(p.got) || 0);
+const planDone = p => !!p.done || (planTarget(p) > 0 && planGot(p) >= planTarget(p));
+const pctOf = (a, b) => b > 0 ? Math.min(100, Math.round(a / b * 100)) : 0;
 function planCard(ym) {
   const plan = planOf(ym);
   const mn = monthName(ym).split(' ')[0];
   if (!plan.length) return `<div class="card plan-card" data-ym="${ym}"><h2>План на ${esc(mn)}</h2>
-    <p class="muted small">План ще не складено. Запишіть, що хочете зробити з грошима цього місяця, і відмічайте виконане.</p>
+    <p class="muted small">План ще не складено. Запишіть цілі на цей місяць і скільки грошей на кожну, а потім розподіляйте дохід між ними.</p>
     <button class="btn" data-plan-edit>Скласти план</button></div>`;
-  const done = plan.filter(p => p.done).length;
-  const total = plan.reduce((s, p) => s + planNum(p.amount), 0);
-  const pct = Math.round(done / plan.length * 100);
+  const done = plan.filter(planDone).length;
+  const target = plan.reduce((s, p) => s + planTarget(p), 0);
+  const got = plan.reduce((s, p) => s + (planDone(p) ? planTarget(p) : Math.min(planGot(p), planTarget(p))), 0);
+  const pct = target ? pctOf(got, target) : pctOf(done, plan.length);
+  const open = plan.some(p => !planDone(p) && planTarget(p) > 0);
   return `<div class="card plan-card ${done === plan.length ? 'all-done' : ''}" data-ym="${ym}">
     <div class="row"><h2>План на ${esc(mn)}</h2><button class="link-btn" data-plan-edit>Змінити</button></div>
-    <div class="plan-progress"><div class="plan-bar"><i style="width:${pct}%"></i></div><span class="small muted">Виконано ${done} з ${plan.length}</span></div>
-    <ul class="list plan-list">${plan.map((p, i) => `<li class="${p.done ? 'done' : ''}" data-plan-i="${i}">
-      <span class="check" aria-hidden="true">${p.done ? '✓' : ''}</span><span class="pname">${esc(p.name)}</span><b>${esc(planAmt(p.amount))}</b></li>`).join('')}</ul>
-    ${total ? `<div class="row plan-total"><span class="muted small">Разом</span><b>${money(total)}</b></div>` : ''}
+    <div class="plan-sum">
+      <div class="plan-pct">${pct}%</div>
+      <div class="plan-sum-info">
+        <div class="plan-bar"><i style="width:${pct}%"></i></div>
+        <div class="small muted">${target ? `Зібрано ${money(got)} з ${money(target)}` : ''}${target ? ' · ' : ''}виконано ${done} з ${plan.length}</div>
+      </div>
+    </div>
+    <ul class="list plan-list">${plan.map((p, i) => {
+      const t = planTarget(p), g = planGot(p), d = planDone(p), pp = d ? 100 : pctOf(g, t);
+      return `<li class="${d ? 'done' : ''}" data-plan-i="${i}">
+      <button class="check" data-plan-check="${i}" aria-label="${d ? 'Зняти позначку' : 'Позначити виконаним'}">${d ? '✓' : ''}</button>
+      <div class="pbody">
+        <div class="ptop"><span class="pname">${esc(p.name)}</span><b>${t ? `${pp}%` : esc(planAmt(p.amount))}</b></div>
+        ${t ? `<div class="plan-bar thin"><i style="width:${pp}%"></i></div><div class="small muted">${money(d ? Math.max(g, t) : g)} з ${money(t)}${!d && t > g ? ` · ще ${money(t - g)}` : ''}</div>` : ''}
+      </div></li>`;
+    }).join('')}</ul>
+    ${open ? '<button class="btn" data-plan-split>Розподілити гроші</button>' : ''}
   </div>`;
 }
 function bindPlan() {
   view.querySelectorAll('.plan-card').forEach(card => {
     const ym = card.dataset.ym;
     card.querySelectorAll('[data-plan-edit]').forEach(b => b.onclick = () => openPlanEdit(ym));
-    card.querySelectorAll('li[data-plan-i]').forEach(li => li.onclick = () => togglePlan(ym, +li.dataset.planI));
+    card.querySelectorAll('[data-plan-split]').forEach(b => b.onclick = () => openDistribute(ym));
+    card.querySelectorAll('[data-plan-check]').forEach(b => b.onclick = e => { e.stopPropagation(); togglePlan(ym, +b.dataset.planCheck); });
+    card.querySelectorAll('li[data-plan-i]').forEach(li => li.onclick = () => openPlanItem(ym, +li.dataset.planI));
   });
 }
 const planTimers = {};
 function savePlan(ym, items, now) {
+  items.forEach(p => { if (planTarget(p) > 0 && planGot(p) >= planTarget(p)) p.done = true; });
   const model = M();
   model.monthExtras[ym] = model.monthExtras[ym] || {};
   model.monthExtras[ym].plan = items;
   if (!sheetMode()) { save(); render(); return; }
   render();
-  // кілька швидких галочок поспіль відправляємо в таблицю одним разом
+  // кілька швидких змін поспіль відправляємо в таблицю одним разом
   clearTimeout(planTimers[ym]);
   planTimers[ym] = setTimeout(() => sheetRun('plan', { month: ym, items: planOf(ym) }), now ? 0 : 900);
 }
+const copyPlan = ym => planOf(ym).map(p => Object.assign({}, p));
 function togglePlan(ym, i) {
-  const items = planOf(ym).map(p => Object.assign({}, p));
+  const items = copyPlan(ym);
   const it = items[i]; if (!it) return;
-  it.done = !it.done;
+  const was = planDone(it);
+  it.done = !was;
+  // якщо ціль уже зібрана повністю, зняти позначку можна, лише зменшивши суму
+  if (was && planDone(it)) { openPlanItem(ym, i); return; }
   savePlan(ym, items);
-  if (it.done) celebrate(it, items.every(p => p.done));
+  if (!was) celebrate(it, items.every(planDone));
+}
+function cheerAfter(before, items) {
+  const newly = items.filter((p, i) => planDone(p) && !planDone(before[i] || {}));
+  if (newly.length) celebrate(newly[0], items.every(planDone));
+}
+function openPlanItem(ym, i) {
+  const items = copyPlan(ym), it = items[i]; if (!it) return;
+  const before = copyPlan(ym);
+  const t = planTarget(it), g = planGot(it);
+  openSheet(`
+    <h3>${esc(it.name)}</h3>
+    ${t ? `<p class="muted">Зібрано ${money(g)} з ${money(t)} (${pctOf(g, t)}%)</p>
+    <div class="field"><label>Додати до цієї цілі, ${esc(state.currency)}</label><input id="fAdd" inputmode="decimal" placeholder="0"></div>
+    <button class="btn" id="fAddBtn">Додати</button>
+    <div class="field"><label>Або виправити, скільки зібрано всього</label><input id="fGot" inputmode="decimal" value="${g || ''}" placeholder="0"></div>
+    <button class="btn ghost" id="fGotBtn">Зберегти суму</button>` : ''}
+    <button class="btn ${t ? 'ghost' : ''}" id="fDone">${planDone(it) ? 'Зняти позначку «виконано»' : 'Позначити виконаним ✓'}</button>
+  `, () => {
+    const fin = () => { sheet.close(); savePlan(ym, items, true); cheerAfter(before, items); };
+    const a = $('#fAddBtn', sheet); if (a) { setTimeout(() => $('#fAdd', sheet).focus(), 50);
+      a.onclick = () => { const v = numVal('#fAdd'); if (!(v > 0)) return; it.got = g + v; fin(); }; }
+    const gb = $('#fGotBtn', sheet); if (gb) gb.onclick = () => { const v = numVal('#fGot'); it.got = v > 0 ? v : 0; if (t && it.got < t) it.done = false; fin(); };
+    $('#fDone', sheet).onclick = () => {
+      if (planDone(it)) { it.done = false; if (t && planGot(it) >= t) it.got = 0; } else it.done = true;
+      fin();
+    };
+  });
+}
+function openDistribute(ym, amount) {
+  const items = copyPlan(ym);
+  const before = copyPlan(ym);
+  const idx = items.map((p, i) => i).filter(i => !planDone(items[i]) && planTarget(items[i]) > 0);
+  if (!idx.length) return;
+  openSheet(`
+    <h3>Розподілити гроші</h3>
+    <p class="muted small">Впишіть, скільки з цих грошей іде на кожну ціль. Залишок просто лишається у вас.</p>
+    <div class="field"><label>Скільки розподіляєте, ${esc(state.currency)}</label><input id="dTotal" inputmode="decimal" value="${amount || ''}" placeholder="наприклад, 1000"></div>
+    <div id="dRows">${idx.map(i => { const p = items[i], left = planTarget(p) - planGot(p);
+      return `<div class="split-row"><div><div>${esc(p.name)}</div><div class="small muted">ще потрібно ${money(left)}</div></div>
+        <input data-i="${i}" inputmode="decimal" placeholder="0"></div>`; }).join('')}</div>
+    <div class="row split-left"><span class="muted">Залишилось розподілити</span><b id="dLeft">0 зл</b></div>
+    <button class="btn ghost" id="dAuto">Розкласти автоматично по черзі</button>
+    <button class="btn" id="dSave">Зберегти</button>
+  `, () => {
+    const val = el => { const v = parseFloat(String(el.value).replace(/\s/g, '').replace(',', '.')); return v > 0 ? v : 0; };
+    const inputs = [...sheet.querySelectorAll('#dRows input')];
+    const upd = () => {
+      const left = val($('#dTotal', sheet)) - inputs.reduce((s, el) => s + val(el), 0);
+      $('#dLeft', sheet).textContent = (left < 0 ? '−' : '') + money(Math.abs(left));
+      $('#dLeft', sheet).className = left < 0 ? 'exp' : '';
+    };
+    sheet.querySelectorAll('input').forEach(el => el.oninput = upd);
+    upd();
+    setTimeout(() => (amount ? inputs[0] : $('#dTotal', sheet)).focus(), 50);
+    $('#dAuto', sheet).onclick = () => {
+      let rest = val($('#dTotal', sheet));
+      inputs.forEach(el => { const p = items[+el.dataset.i]; const need = planTarget(p) - planGot(p); const put = Math.min(need, rest); el.value = put > 0 ? Math.round(put * 100) / 100 : ''; rest -= Math.max(put, 0); });
+      upd();
+    };
+    $('#dSave', sheet).onclick = () => {
+      let any = false;
+      inputs.forEach(el => { const v = val(el); if (v) { const p = items[+el.dataset.i]; p.got = planGot(p) + v; any = true; } });
+      sheet.close();
+      if (!any) return;
+      savePlan(ym, items, true);
+      cheerAfter(before, items);
+    };
+  });
+}
+// після нового доходу одразу пропонуємо розкласти його між цілями плану
+function offerSplit(isNew, type, date, amount) {
+  if (!isNew || type !== 'income') return;
+  const ym = date.slice(0, 7);
+  if (planOf(ym).some(p => !planDone(p) && planTarget(p) > 0)) setTimeout(() => openDistribute(ym, amount), 250);
 }
 function openPlanEdit(ym) {
   let rows = planOf(ym).map(p => Object.assign({}, p));
@@ -419,10 +519,10 @@ function openPlanEdit(ym) {
     draw();
     $('#planAdd', sheet).onclick = () => { collect(); rows.push({ name: '', amount: '' }); draw(); $('.plan-edit-row:last-child .pn', sheet).focus(); };
     const cp = $('#planCopy', sheet);
-    if (cp) cp.onclick = () => { rows = prev.map(p => ({ name: p.name, amount: p.amount, done: false })); draw(); };
+    if (cp) cp.onclick = () => { rows = prev.map(p => ({ name: p.name, amount: p.amount, done: false, got: 0 })); draw(); };
     $('#planSave', sheet).onclick = () => {
       collect();
-      const items = rows.filter(r => r.name.trim()).map(r => ({ name: r.name.trim(), amount: String(r.amount).trim(), done: !!r.done }));
+      const items = rows.filter(r => r.name.trim()).map(r => ({ name: r.name.trim(), amount: String(r.amount).trim(), done: !!r.done, got: r.got || 0 }));
       sheet.close();
       savePlan(ym, items, true);
     };
@@ -568,7 +668,7 @@ function openTx(t) {
       const note = $('#fNote', sheet).value.trim();
       if (sheetMode()) {
         sheet.close();
-        if (isNew) return sheetRun('add', { date, type, amount, note });
+        if (isNew) { offerSplit(isNew, type, date, amount); return sheetRun('add', { date, type, amount, note }); }
         if (t.date === date && t.type === type) return sheetRun('set', { date, type, amount, row: t.row });
         return sheetRun('set', { date: t.date, type: t.type, amount: 0, row: t.row }).then(ok => ok && sheetRun('add', { date, type, amount, note }));
       }
@@ -579,6 +679,7 @@ function openTx(t) {
         Object.assign(t, { date, type, amount, note });
       }
       save(); sheet.close(); render();
+      offerSplit(isNew, type, date, amount);
     };
     const c = $('#fCancel', sheet); if (c) c.onclick = () => sheet.close();
     const d = $('#fDel', sheet); if (d) d.onclick = () => {

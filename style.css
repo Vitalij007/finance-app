@@ -365,15 +365,26 @@ html[data-skin="sunset"] dialog { background: #251829; }
 /* ---------- план на місяць ---------- */
 .plan-card .row h2 { margin: 0; }
 .plan-card .btn { margin-top: 10px; }
-.plan-progress { display: flex; align-items: center; gap: 10px; margin: 10px 0 4px; }
+.plan-sum { display: flex; align-items: center; gap: 14px; margin: 12px 0 6px; }
+.plan-pct { font-size: 30px; font-weight: 800; min-width: 74px; background: linear-gradient(90deg, var(--accent), var(--pos)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.plan-sum-info { flex: 1; display: grid; gap: 6px; }
+.plan-bar.thin { height: 5px; margin: 6px 0 3px; }
+.plan-list li { align-items: flex-start; }
+.plan-list .pbody { flex: 1; min-width: 0; }
+.plan-list .ptop { display: flex; justify-content: space-between; gap: 10px; }
+.plan-card [data-plan-split] { margin-top: 12px; }
+.split-row { display: flex; align-items: center; gap: 10px; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid color-mix(in srgb, var(--muted) 20%, transparent); }
+.split-row input { width: 100px; flex: none; padding: 10px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--muted) 35%, transparent); background: var(--bg); color: var(--text); font: inherit; text-align: right; }
+.split-left { margin: 12px 0 4px; }
 .plan-bar { flex: 1; height: 8px; border-radius: 99px; background: color-mix(in srgb, var(--muted) 22%, transparent); overflow: hidden; }
 .plan-bar i { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--accent), var(--pos)); transition: width .5s cubic-bezier(.2,.9,.3,1.2); }
 .plan-list li { cursor: pointer; gap: 10px; justify-content: flex-start; user-select: none; -webkit-tap-highlight-color: transparent; }
 .plan-list li .pname { flex: 1; }
-.plan-list .check { flex: none; width: 24px; height: 24px; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--muted) 60%, transparent);
+.plan-list .check { flex: none; padding: 0; background: none; cursor: pointer; margin-top: 1px; width: 24px; height: 24px; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--muted) 60%, transparent);
   display: grid; place-items: center; font-size: 14px; font-weight: 800; color: #fff; transition: all .25s; }
 .plan-list li.done .check { background: var(--pos); border-color: var(--pos); animation: pop .35s ease; }
-.plan-list li.done .pname, .plan-list li.done b { opacity: .55; text-decoration: line-through; }
+.plan-list li.done .pname { opacity: .55; text-decoration: line-through; }
+.plan-list li.done .pbody .small, .plan-list li.done b { opacity: .55; }
 .plan-total { border-top: 1px solid color-mix(in srgb, var(--muted) 25%, transparent); padding-top: 8px; margin-top: 4px; }
 .plan-card.all-done { box-shadow: 0 0 0 2px var(--pos) inset; }
 @keyframes pop { 0% { transform: scale(.6); } 60% { transform: scale(1.2); } 100% { transform: scale(1); } }

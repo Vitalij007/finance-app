@@ -166,18 +166,19 @@ function readMonth_(ms) {
     const h = str_(cell(i, 7));
     if (/^План/i.test(h)) inPlan = true;
     else if (inPlan && /^Тотал/i.test(h)) { inPlan = false; res.planTotal = String(cell(i, 9)); }
-    else if (inPlan && h) res.plan.push(planItem_(h, cell(i, 9)));
+    else if (inPlan && h) res.plan.push(planItem_(h, cell(i, 9), cell(i, 10)));
   }
   return res;
 }
 
 /* ---------- план на місяць ---------- */
-// Пункт плану в таблиці: «✅ 1. Назва» у стовпці H, сума у стовпці J. Галочка = пункт виконано.
+// Пункт плану в таблиці: «✅ 1. Назва» у стовпці H, ціль у стовпці J, уже зібрано у стовпці K.
+// Галочка = пункт виконано.
 const DONE_MARK = '✅ ';
-function planItem_(h, amount) {
+function planItem_(h, amount, got) {
   const done = h.indexOf('✅') === 0;
   const name = h.replace(/^✅\s*/, '').replace(/^\d+\.\s*/, '').trim();
-  return { name, amount: amount === '' || amount === null ? '' : String(amount), done };
+  return { name, amount: amount === '' || amount === null ? '' : String(amount), done, got: planNum_(got) };
 }
 function planNum_(a) {
   if (typeof a === 'number') return a;
@@ -204,9 +205,10 @@ function planSet_(month, items) {
   const sh = ms.sh;
   let { head, total, last } = planBlock_(sh);
   if (!head) { head = Math.max(48, last + 2); total = head; sh.getRange(head, 8).setValue('План на місяць '); }
-  if (total > head) sh.getRange(head + 1, 8, total - head, 3).clearContent();
+  if (total > head) sh.getRange(head + 1, 8, total - head, 4).clearContent();
+  sh.getRange(head, 11).setValue('Зібрано');
   items = items.filter(it => it && String(it.name || '').trim());
-  let sum = 0, any = false;
+  let sum = 0, any = false, gotSum = 0;
   items.forEach((it, k) => {
     const name = String(it.name).trim().replace(/^✅\s*/, '').replace(/^\d+\.\s*/, '');
     let amount = String(it.amount == null ? '' : it.amount).trim();
@@ -214,9 +216,13 @@ function planSet_(month, items) {
     if (amount) { sum += planNum_(amount); any = true; }
     sh.getRange(head + 1 + k, 8).setValue((it.done ? DONE_MARK : '') + (k + 1) + '. ' + name);
     sh.getRange(head + 1 + k, 10).setValue(amount);
+    const got = Math.max(0, Number(it.got) || 0);
+    gotSum += got;
+    sh.getRange(head + 1 + k, 11).setValue(got || '');
   });
   sh.getRange(head + 1 + items.length, 8).setValue('Тотал грошей ');
   sh.getRange(head + 1 + items.length, 10).setValue(any ? planFmt_(sum, true) : '');
+  sh.getRange(head + 1 + items.length, 11).setValue(gotSum || '');
 }
 
 /* ---------- запис ---------- */
@@ -309,6 +315,7 @@ function createMonth_(y, m) {
     // план копіюється з минулого місяця, але без галочок «виконано»
     const h = str_(all2[i][7]);
     if (h.indexOf('✅') === 0) sh.getRange(i + 1, 8).setValue(h.replace(/^✅\s*/, ''));
+    if (h && !/^План/i.test(h) && typeof all2[i][10] === 'number') sh.getRange(i + 1, 11).clearContent();
   }
   return ms;
 }
