@@ -427,3 +427,7 @@ html[data-skin="sunset"] dialog { background: #251829; }
 .goal-hint { min-height: 20px; margin: 4px 0 10px; color: var(--accent); font-size: 14px; }
 .plan-list .check.goal { border-style: dashed; font-size: 12px; display: grid; place-items: center; }
 .plan-list li.goal-row.done .check.goal { background: var(--pos); border-color: var(--pos); border-style: solid; }
+.fixed-list li { cursor: pointer; gap: 10px; }
+.fixed-list li span:first-child { flex: 1; }
+.fixed-list .edit-ico { font-size: 13px; opacity: .45; }
+.fixed-list li:hover .edit-ico { opacity: 1; }

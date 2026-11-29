@@ -608,11 +608,13 @@ function renderFixed() {
   const sum = M().fixed.reduce((s, f) => s + (f.amount || 0), 0);
   view.innerHTML = `
     <div class="card"><h2>Щомісяця потрібно</h2><div class="big">${money(sum)}</div></div>
-    <div class="card"><ul class="list">${M().fixed.map((f, i) => `<li data-i="${i}"><span>${esc(f.name)}</span><b>${money(f.amount || 0)}</b></li>`).join('') || '<p class="muted">Поки порожньо.</p>'}</ul>
+    <div class="card"><div class="row"><h2 style="margin:0">Список</h2>${M().fixed.length ? '<button class="link-btn" id="editAllFixed">✏️ Редагувати все</button>' : ''}</div>
+    <ul class="list fixed-list">${M().fixed.map((f, i) => `<li data-i="${i}"><span>${esc(f.name)}</span><b>${money(f.amount || 0)}</b><span class="edit-ico" aria-hidden="true">✏️</span></li>`).join('') || '<p class="muted">Поки порожньо.</p>'}</ul>
     <button class="btn ghost" id="addFixed">+ Додати сталу витрату</button>
     ${sheetMode() ? '<p class="muted small">Натисніть на витрату, щоб змінити суму чи назву. Зміни запишуться в таблицю для цього й наступних місяців.</p>' : ''}</div>`;
   view.querySelectorAll('li[data-i]').forEach(li => li.onclick = () => openFixed(+li.dataset.i));
   $('#addFixed').onclick = () => openFixed(-1);
+  if ($('#editAllFixed')) $('#editAllFixed').onclick = openFixedAll;
 }
 
 function renderJars() {
@@ -786,6 +788,34 @@ function openFixed(i) {
   });
 }
 
+// усі сталі витрати в одному вікні: можна змінити будь-яку назву й суму, прибрати чи додати рядок
+function openFixedAll() {
+  let rows = M().fixed.map(x => ({ name: x.name, amount: x.amount || 0 }));
+  const collect = () => sheet.querySelectorAll('.plan-edit-row').forEach((el, i) => { rows[i].name = $('.pn', el).value; rows[i].amount = $('.pa', el).value; });
+  const draw = () => {
+    $('#fxRows', sheet).innerHTML = rows.map((r, i) => `<div class="plan-edit-row">
+      <input class="pn" value="${esc(r.name)}" placeholder="Назва"><input class="pa" value="${esc(r.amount)}" inputmode="decimal" placeholder="Сума">
+      <button class="icon-btn" data-del="${i}" aria-label="Прибрати">×</button></div>`).join('');
+    sheet.querySelectorAll('[data-del]').forEach(b => b.onclick = () => { collect(); rows.splice(+b.dataset.del, 1); draw(); upd(); });
+    sheet.querySelectorAll('#fxRows input').forEach(el => el.oninput = upd);
+  };
+  const upd = () => { collect(); $('#fxSum', sheet).textContent = money(rows.reduce((s, r) => s + (parseFloat(String(r.amount).replace(/\s/g, '').replace(',', '.')) || 0), 0)); };
+  openSheet(`
+    <h3>Сталі витрати</h3>
+    <p class="muted small">Змініть будь-яку назву чи суму. × прибирає рядок.</p>
+    <div id="fxRows"></div>
+    <button class="btn ghost" id="fxAdd">+ Додати рядок</button>
+    <div class="row split-left"><span class="muted">Разом щомісяця</span><b id="fxSum"></b></div>
+    <button class="btn" id="fxSave">Зберегти все</button>
+  `, () => {
+    draw(); upd();
+    $('#fxAdd', sheet).onclick = () => { collect(); rows.push({ name: '', amount: '' }); draw(); $('.plan-edit-row:last-child .pn', sheet).focus(); };
+    $('#fxSave', sheet).onclick = () => {
+      collect();
+      saveFixed(rows.filter(r => r.name.trim()).map(r => ({ name: r.name.trim(), amount: parseFloat(String(r.amount).replace(/\s/g, '').replace(',', '.')) || 0 })));
+    };
+  });
+}
 function saveFixed(list) {
   sheet.close();
   if (sheetMode()) { sheetModel.fixed = list; render(); return sheetRun('fixed', { items: list }); }
