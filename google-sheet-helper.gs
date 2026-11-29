@@ -30,6 +30,7 @@ function handle_(p) {
       case 'jar': jarMove_(p.jar, p.date, Number(p.amount)); break;
       case 'plan': planSet_(p.month, p.items || []); break;
       case 'goal': goalSet_(p); break;
+      case 'fixed': fixedSet_(p.items || []); break;
       case 'goalDel': goalDel_(String(p.name || '')); break;
       default: return out_({ ok: false, error: 'action' });
     }
@@ -339,6 +340,44 @@ function jarMove_(jar, date, amount) {
   const b = jarBlock_(ms, jar, false);
   if (!b) throw new Error('На аркуші ' + ms.sh.getName() + ' немає блоку «' + jar + ' відкладені»');
   jarAdd_(ms, b, d, amount);
+}
+
+/* ---------- сталі витрати ---------- */
+// Блок у стовпцях B:C: «Сталі витрати», рядки «назва | сума», «Тотал».
+// Зміни записуються в аркуш поточного місяця і в усі наступні, які вже є.
+function fixedSet_(items) {
+  items = items.filter(it => it && String(it.name || '').trim()).map(it => ({ name: String(it.name).trim(), amount: Number(it.amount) || 0 }));
+  const t = todayParts_();
+  monthSheetOrCreate_(t.y, t.m);
+  monthSheets_().filter(ms => ms.y * 12 + ms.m >= t.y * 12 + t.m).forEach(ms => fixedWrite_(ms.sh, items));
+}
+function fixedWrite_(sh, items) {
+  const v = sh.getDataRange().getValues();
+  let head = 0, total = 0;
+  for (let i = 38; i < v.length; i++) {
+    const b = str_(v[i][1]);
+    if (!head && /^Сталі/i.test(b)) head = i + 1;
+    else if (head && /^Тотал/i.test(b)) { total = i + 1; break; }
+  }
+  const free = r => { const x = sh.getRange(r, 2, 1, 2).getValues()[0]; return (x[0] === '' || x[0] === null) && (x[1] === '' || x[1] === null); };
+  if (!head) {
+    let last = 0;
+    for (let i = 38; i < v.length; i++) if (str_(v[i][1]) || v[i][2] !== '' && v[i][2] != null) last = i + 1;
+    head = Math.max(48, last + 3);
+    sh.getRange(head, 2).setValue('Сталі витрати ');
+    total = head + 1;
+  }
+  if (!total) throw new Error('Не знайшов рядок «Тотал» у блоці сталих витрат на аркуші ' + sh.getName());
+  // якщо пунктів більше, ніж рядків, опускаємо «Тотал» нижче (лише в порожні рядки)
+  let newTotal = total;
+  while (newTotal - head - 1 < items.length) {
+    if (!free(newTotal + 1) || !free(newTotal + 2)) throw new Error('Забагато сталих витрат: під блоком на аркуші ' + sh.getName() + ' немає вільних рядків');
+    newTotal++;
+  }
+  sh.getRange(head + 1, 2, total - head, 2).clearContent();
+  items.forEach((it, k) => sh.getRange(head + 1 + k, 2, 1, 2).setValues([[it.name, it.amount]]));
+  sh.getRange(newTotal, 2).setValue('Тотал');
+  sh.getRange(newTotal, 3).setFormula('=SUM(C' + (head + 1) + ':C' + (newTotal - 1) + ')');
 }
 
 /* ---------- цілі (окремий аркуш «Цілі») ---------- */

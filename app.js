@@ -609,8 +609,8 @@ function renderFixed() {
   view.innerHTML = `
     <div class="card"><h2>Щомісяця потрібно</h2><div class="big">${money(sum)}</div></div>
     <div class="card"><ul class="list">${M().fixed.map((f, i) => `<li data-i="${i}"><span>${esc(f.name)}</span><b>${money(f.amount || 0)}</b></li>`).join('') || '<p class="muted">Поки порожньо.</p>'}</ul>
-    ${sheetMode() ? '<p class="muted small">Сталі витрати беруться з вашої таблиці. Щоб їх змінити, відредагуйте блок «Сталі витрати» у таблиці.</p>' : '<button class="btn ghost" id="addFixed">+ Додати сталу витрату</button>'}</div>`;
-  if (sheetMode()) return;
+    <button class="btn ghost" id="addFixed">+ Додати сталу витрату</button>
+    ${sheetMode() ? '<p class="muted small">Натисніть на витрату, щоб змінити суму чи назву. Зміни запишуться в таблицю для цього й наступних місяців.</p>' : ''}</div>`;
   view.querySelectorAll('li[data-i]').forEach(li => li.onclick = () => openFixed(+li.dataset.i));
   $('#addFixed').onclick = () => openFixed(-1);
 }
@@ -766,7 +766,8 @@ function openTx(t) {
 }
 
 function openFixed(i) {
-  const f = i >= 0 ? state.fixed[i] : { name: '', amount: '' };
+  const list = M().fixed.map(x => ({ name: x.name, amount: x.amount || 0 }));
+  const f = i >= 0 ? list[i] : { name: '', amount: '' };
   openSheet(`
     <h3>${i >= 0 ? 'Змінити' : 'Нова стала витрата'}</h3>
     <div class="field"><label>Назва</label><input id="fName" value="${esc(f.name)}" placeholder="наприклад, квартира"></div>
@@ -777,11 +778,18 @@ function openFixed(i) {
     $('#fSave', sheet).onclick = () => {
       const name = $('#fName', sheet).value.trim(), amount = numVal('#fAmt');
       if (!name || !(amount >= 0)) return;
-      if (i >= 0) state.fixed[i] = { name, amount }; else state.fixed.push({ name, amount });
-      save(); sheet.close(); render();
+      if (i >= 0) list[i] = { name, amount }; else list.push({ name, amount });
+      saveFixed(list);
     };
-    const d = $('#fDel', sheet); if (d) d.onclick = () => { state.fixed.splice(i, 1); save(); sheet.close(); render(); };
+    if (i < 0) setTimeout(() => $('#fName', sheet).focus(), 50);
+    const d = $('#fDel', sheet); if (d) d.onclick = () => { if (!confirm('Видалити «' + f.name + '»?')) return; list.splice(i, 1); saveFixed(list); };
   });
+}
+
+function saveFixed(list) {
+  sheet.close();
+  if (sheetMode()) { sheetModel.fixed = list; render(); return sheetRun('fixed', { items: list }); }
+  state.fixed = list; save(); render();
 }
 
 function openJarMove(id, dir, amount) {
