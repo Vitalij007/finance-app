@@ -292,8 +292,8 @@ function renderHome() {
       ${jarsSum ? `<div class="muted small" style="margin-top:4px">і ще відкладено: ${money(jarsSum)}</div>` : ''}
     </div>
     <div class="pair" style="margin-bottom:12px">
-      <div class="card"><div class="label">Прийшло за ${monthName(ym).split(' ')[0]}</div><div class="val inc">+${money(inc)}</div></div>
-      <div class="card"><div class="label">Пішло за ${monthName(ym).split(' ')[0]}</div><div class="val exp">−${money(exp)}</div></div>
+      <div class="card"><div class="label">Дохід за ${monthName(ym).split(' ')[0]}</div><div class="val inc">+${money(inc)}</div></div>
+      <div class="card"><div class="label">Витрати за ${monthName(ym).split(' ')[0]}</div><div class="val exp">−${money(exp)}</div></div>
     </div>
     ${fixedSum ? `<div class="card row"><div><div class="label">Сталі витрати щомісяця</div><div class="val">${money(fixedSum)}</div></div><button class="link-btn" id="goFixed">Деталі ›</button></div>` : ''}
     ${planCard(ym)}
@@ -323,8 +323,8 @@ function renderMonth() {
       <button id="nextM" aria-label="Наступний місяць">›</button>
     </div>
     <div class="pair" style="margin-bottom:12px">
-      <div class="card"><div class="label">Прийшло</div><div class="val inc">+${money(inc)}</div></div>
-      <div class="card"><div class="label">Пішло</div><div class="val exp">−${money(exp)}</div></div>
+      <div class="card"><div class="label">Дохід</div><div class="val inc">+${money(inc)}</div></div>
+      <div class="card"><div class="label">Витрати</div><div class="val exp">−${money(exp)}</div></div>
     </div>
     <div class="card row month-diff"><span class="label">Різниця за місяць</span><b class="${inc - exp < 0 ? 'exp' : 'inc'}">${inc - exp < 0 ? '−' : '+'}${money(Math.abs(inc - exp))}</b></div>
     <div class="card month-days"><h2>Записи по днях</h2>
