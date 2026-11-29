@@ -326,9 +326,9 @@ html[data-skin="sunset"] dialog { background: #251829; }
   main[data-tab="month"] .month-side .card { margin-bottom: 16px; }
 
   /* Скарбнички: сітка */
-  main[data-tab="jars"] { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px; align-items: start; }
-  main[data-tab="jars"] > * { margin: 0; }
-  main[data-tab="jars"] > .btn, main[data-tab="jars"] > p { grid-column: 1 / -1; max-width: 360px; }
+  main[data-tab="jars"] .jars-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px; align-items: start; margin-bottom: 16px; }
+  main[data-tab="jars"] .jars-grid > .card { margin: 0; }
+  main[data-tab="jars"] > .btn { max-width: 360px; }
 
   main[data-tab="fixed"], main[data-tab="stats"] { max-width: 900px; }
   .chart svg { max-height: 360px; }
@@ -415,3 +415,15 @@ html[data-skin="sunset"] dialog { background: #251829; }
 @keyframes wiggle { 0%,100% { transform: rotate(0); } 25% { transform: rotate(-14deg); } 75% { transform: rotate(14deg); } }
 @keyframes fadein { from { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .confetti { display: none; } .cheer-box, .cheer-emoji { animation: none; } }
+
+/* ---------- цілі та скарбнички ---------- */
+.jars-sum { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; flex-wrap: wrap; }
+.jars-sum .val { font-size: 22px; font-weight: 700; }
+.jar .plan-bar { margin-top: 8px; }
+.jar-month { margin: 10px 0 6px; padding: 10px 12px; border-radius: 12px; background: color-mix(in srgb, var(--muted) 10%, transparent); display: grid; gap: 4px; }
+.jar-month .row { display: flex; justify-content: space-between; }
+.jar.reached { box-shadow: 0 0 0 2px var(--pos) inset; }
+.jar .pair { margin-top: 10px; }
+.goal-hint { min-height: 20px; margin: 4px 0 10px; color: var(--accent); font-size: 14px; }
+.plan-list .check.goal { border-style: dashed; font-size: 12px; display: grid; place-items: center; }
+.plan-list li.goal-row.done .check.goal { background: var(--pos); border-color: var(--pos); border-style: solid; }

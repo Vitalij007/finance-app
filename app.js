@@ -61,10 +61,20 @@ function buildSheetModel(data) {
     for (const [name, entries] of Object.entries(m.jars || {})) jarsLatest[name] = { month: m.month, entries };
   }
   const curYm = today.slice(0, 7);
-  const jars = Object.entries(jarsLatest).map(([name, j]) => ({
-    id: name, name, goal: '', entries: j.entries.map(x => ({ date: x.date, amount: x.amount })),
-    canMove: !j.entries.some(x => x.single), month: j.month
-  }));
+  // скарбнички беремо з останнього місяця (не пізніше сьогоднішнього), де вони є
+  const withJars = data.months.filter(m => m.month <= curYm && Object.keys(m.jars || {}).length);
+  const jm = withJars[withJars.length - 1];
+  const goals = {};
+  (data.goals || []).forEach(g => goals[g.name] = g);
+  const jars = jm ? Object.entries(jm.jars).filter(([, e]) => !e.some(x => x.single)).map(([name, entries]) => {
+    const carry = entries.length && entries[0].date === jm.month + '-01' ? entries[0].amount : 0;
+    const total = entries.reduce((s, x) => s + x.amount, 0);
+    const g = goals[name] || {};
+    return { id: name, name, entries: entries.map(x => ({ date: x.date, amount: x.amount })), canMove: true, month: jm.month,
+      monthSaved: jm.month === curYm ? total - carry : 0, target: g.target || 0, deadline: g.deadline || '' };
+  }) : [];
+  // ціль без скарбнички в таблиці (ще не створена на аркуші місяця)
+  Object.values(goals).forEach(g => { if (!jars.some(j => j.name === g.name)) jars.push({ id: g.name, name: g.name, entries: [], canMove: true, monthSaved: 0, target: g.target || 0, deadline: g.deadline || '' }); });
   return { transactions: tx, fixed, jars, monthExtras: extras, balance, currency: 'зл', curYm };
 }
 
@@ -197,6 +207,25 @@ function dayLabel(iso) {
   return new Date(y, m - 1, d).toLocaleDateString('uk-UA', { weekday: 'short', day: 'numeric', month: 'long' });
 }
 function jarTotal(j) { return j.entries.reduce((s, e) => s + e.amount, 0); }
+const monthsBetween = (a, b) => { const [y1, m1] = a.split('-').map(Number), [y2, m2] = b.split('-').map(Number); return (y2 - y1) * 12 + (m2 - m1); };
+// скільки відкладено в цьому місяці
+function jarMonthSaved(j) {
+  if (j.monthSaved !== undefined) return j.monthSaved;
+  const ym = todayISO().slice(0, 7);
+  return j.entries.filter(e => e.date.startsWith(ym)).reduce((s, e) => s + e.amount, 0);
+}
+// усе про ціль: скільки є, скільки треба щомісяця, відсотки
+function goalInfo(j) {
+  const ym = todayISO().slice(0, 7);
+  const total = jarTotal(j), saved = jarMonthSaved(j), start = total - saved;
+  const target = Number(j.target) || 0;
+  const monthsLeft = j.deadline ? Math.max(1, monthsBetween(ym, j.deadline) + 1) : 0;
+  const perMonth = target && monthsLeft ? Math.max(0, Math.ceil((target - start) / monthsLeft)) : 0;
+  return { total, saved, target, monthsLeft, perMonth, left: Math.max(0, target - total),
+    pct: target ? Math.min(100, Math.round(total / target * 100)) : 0,
+    monthPct: perMonth ? Math.min(100, Math.round(Math.max(0, saved) / perMonth * 100)) : 0,
+    reached: target > 0 && total >= target, monthDone: perMonth > 0 && saved >= perMonth };
+}
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 /* ---------- екрани ---------- */
@@ -358,8 +387,14 @@ const planTarget = p => planNum(p.amount);
 const planGot = p => Math.max(0, Number(p.got) || 0);
 const planDone = p => !!p.done || (planTarget(p) > 0 && planGot(p) >= planTarget(p));
 const pctOf = (a, b) => b > 0 ? Math.min(100, Math.round(a / b * 100)) : 0;
+// цілі зі скарбничок, які мають суму на цей місяць, показуються в плані окремими рядками
+function goalRows(ym) {
+  if (ym !== todayISO().slice(0, 7)) return [];
+  return M().jars.map(j => ({ j, g: goalInfo(j) })).filter(x => x.g.perMonth > 0 && !x.g.reached)
+    .map(({ j, g }) => ({ name: j.name, amount: g.perMonth, got: Math.max(0, g.saved), done: g.monthDone, goal: j.id }));
+}
 function planCard(ym) {
-  const plan = planOf(ym);
+  const plan = planOf(ym).concat(goalRows(ym));
   const mn = monthName(ym).split(' ')[0];
   if (!plan.length) return `<div class="card plan-card" data-ym="${ym}"><h2>План на ${esc(mn)}</h2>
     <p class="muted small">План ще не складено. Запишіть цілі на цей місяць і скільки грошей на кожну, а потім розподіляйте дохід між ними.</p>
@@ -380,6 +415,12 @@ function planCard(ym) {
     </div>
     <ul class="list plan-list">${plan.map((p, i) => {
       const t = planTarget(p), g = planGot(p), d = planDone(p), pp = d ? 100 : pctOf(g, t);
+      if (p.goal) return `<li class="goal-row ${d ? 'done' : ''}" data-goal="${esc(p.goal)}">
+      <span class="check goal">${d ? '✓' : '🎯'}</span>
+      <div class="pbody">
+        <div class="ptop"><span class="pname">${esc(p.name)} <span class="small muted">· ціль</span></span><b>${pp}%</b></div>
+        <div class="plan-bar thin"><i style="width:${pp}%"></i></div><div class="small muted">${money(g)} з ${money(t)} цього місяця${!d ? ` · ще ${money(t - g)}` : ''}</div>
+      </div></li>`;
       return `<li class="${d ? 'done' : ''}" data-plan-i="${i}">
       <button class="check" data-plan-check="${i}" aria-label="${d ? 'Зняти позначку' : 'Позначити виконаним'}">${d ? '✓' : ''}</button>
       <div class="pbody">
@@ -397,6 +438,10 @@ function bindPlan() {
     card.querySelectorAll('[data-plan-split]').forEach(b => b.onclick = () => openDistribute(ym));
     card.querySelectorAll('[data-plan-check]').forEach(b => b.onclick = e => { e.stopPropagation(); togglePlan(ym, +b.dataset.planCheck); });
     card.querySelectorAll('li[data-plan-i]').forEach(li => li.onclick = () => openPlanItem(ym, +li.dataset.planI));
+    card.querySelectorAll('li[data-goal]').forEach(li => li.onclick = () => {
+      const r = goalRows(ym).find(x => x.goal === li.dataset.goal);
+      openJarMove(li.dataset.goal, 1, r && r.amount > r.got ? r.amount - r.got : '');
+    });
   });
 }
 const planTimers = {};
@@ -452,15 +497,15 @@ function openPlanItem(ym, i) {
 function openDistribute(ym, amount) {
   const items = copyPlan(ym);
   const before = copyPlan(ym);
-  const idx = items.map((p, i) => i).filter(i => !planDone(items[i]) && planTarget(items[i]) > 0);
-  if (!idx.length) return;
+  const rows = items.map((p, i) => ({ i, name: p.name, left: planTarget(p) - planGot(p), ok: !planDone(p) && planTarget(p) > 0 }))
+    .filter(r => r.ok).concat(goalRows(ym).filter(r => !r.done).map(r => ({ goal: r.goal, name: r.name, left: r.amount - r.got })));
+  if (!rows.length) return;
   openSheet(`
     <h3>Розподілити гроші</h3>
-    <p class="muted small">Впишіть, скільки з цих грошей іде на кожну ціль. Залишок просто лишається у вас.</p>
+    <p class="muted small">Впишіть, скільки з цих грошей іде на кожну ціль. 🎯 означає, що гроші одразу підуть у скарбничку. Залишок просто лишається у вас.</p>
     <div class="field"><label>Скільки розподіляєте, ${esc(state.currency)}</label><input id="dTotal" inputmode="decimal" value="${amount || ''}" placeholder="наприклад, 1000"></div>
-    <div id="dRows">${idx.map(i => { const p = items[i], left = planTarget(p) - planGot(p);
-      return `<div class="split-row"><div><div>${esc(p.name)}</div><div class="small muted">ще потрібно ${money(left)}</div></div>
-        <input data-i="${i}" inputmode="decimal" placeholder="0"></div>`; }).join('')}</div>
+    <div id="dRows">${rows.map((r, k) => `<div class="split-row"><div><div>${r.goal ? '🎯 ' : ''}${esc(r.name)}</div><div class="small muted">ще потрібно ${money(r.left)}</div></div>
+        <input data-k="${k}" inputmode="decimal" placeholder="0"></div>`).join('')}</div>
     <div class="row split-left"><span class="muted">Залишилось розподілити</span><b id="dLeft">0 зл</b></div>
     <button class="btn ghost" id="dAuto">Розкласти автоматично по черзі</button>
     <button class="btn" id="dSave">Зберегти</button>
@@ -477,24 +522,31 @@ function openDistribute(ym, amount) {
     setTimeout(() => (amount ? inputs[0] : $('#dTotal', sheet)).focus(), 50);
     $('#dAuto', sheet).onclick = () => {
       let rest = val($('#dTotal', sheet));
-      inputs.forEach(el => { const p = items[+el.dataset.i]; const need = planTarget(p) - planGot(p); const put = Math.min(need, rest); el.value = put > 0 ? Math.round(put * 100) / 100 : ''; rest -= Math.max(put, 0); });
+      inputs.forEach(el => { const need = rows[+el.dataset.k].left; const put = Math.min(need, rest); el.value = put > 0 ? Math.round(put * 100) / 100 : ''; rest -= Math.max(put, 0); });
       upd();
     };
     $('#dSave', sheet).onclick = () => {
-      let any = false;
-      inputs.forEach(el => { const v = val(el); if (v) { const p = items[+el.dataset.i]; p.got = planGot(p) + v; any = true; } });
+      let anyPlan = false; const moves = [];
+      inputs.forEach(el => {
+        const v = val(el); if (!v) return;
+        const r = rows[+el.dataset.k];
+        if (r.goal) moves.push({ jar: M().jars.find(j => j.id === r.goal), amount: v });
+        else { const p = items[r.i]; p.got = planGot(p) + v; anyPlan = true; }
+      });
       sheet.close();
-      if (!any) return;
-      savePlan(ym, items, true);
-      cheerAfter(before, items);
+      const planStep = () => { if (anyPlan) { const cur = copyPlan(ym); items.forEach((p, i) => { if (cur[i]) cur[i].got = p.got; }); savePlan(ym, cur, true); } };
+      let cheered = false;
+      if (moves.length) cheered = jarPut(moves.filter(m => m.jar), planStep); else planStep();
+      if (anyPlan && !cheered) cheerAfter(before, items);
     };
   });
 }
+
 // після нового доходу одразу пропонуємо розкласти його між цілями плану
 function offerSplit(isNew, type, date, amount) {
   if (!isNew || type !== 'income') return;
   const ym = date.slice(0, 7);
-  if (planOf(ym).some(p => !planDone(p) && planTarget(p) > 0)) setTimeout(() => openDistribute(ym, amount), 250);
+  if (planOf(ym).some(p => !planDone(p) && planTarget(p) > 0) || goalRows(ym).some(r => !r.done)) setTimeout(() => openDistribute(ym, amount), 250);
 }
 function openPlanEdit(ym) {
   let rows = planOf(ym).map(p => Object.assign({}, p));
@@ -541,9 +593,9 @@ function celebrate(item, all) {
     return `<i style="--x:${x}vw;--y:${y}vh;--r:${r}deg;--d:${(Math.random() * .25).toFixed(2)}s;background:${colors[Math.floor(Math.random() * colors.length)]}"></i>`;
   }).join('');
   el.innerHTML = `<div class="confetti">${bits}</div><div class="cheer-box">
-    <div class="cheer-emoji">${all ? '🏆' : '🎉'}</div>
-    <div class="cheer-title">${all ? 'Весь план виконано!' : 'Вітаю!'}</div>
-    <div class="cheer-text">${all ? 'Ви закрили всі пункти цього місяця. Неймовірно!' : `«${esc(item.name)}» виконано. ${CHEERS[Math.floor(Math.random() * CHEERS.length)]}`}</div></div>`;
+    <div class="cheer-emoji">${item.emoji || (all ? '🏆' : '🎉')}</div>
+    <div class="cheer-title">${item.title || (all ? 'Весь план виконано!' : 'Вітаю!')}</div>
+    <div class="cheer-text">${item.text || (all ? 'Ви закрили всі пункти цього місяця. Неймовірно!' : `«${esc(item.name)}» виконано. ${CHEERS[Math.floor(Math.random() * CHEERS.length)]}`)}</div></div>`;
   document.body.appendChild(el);
   try { navigator.vibrate && navigator.vibrate(all ? [40, 60, 40, 60, 80] : 40); } catch (e) {}
   const close = () => { el.classList.add('out'); setTimeout(() => el.remove(), 300); };
@@ -565,18 +617,39 @@ function renderFixed() {
 
 function renderJars() {
   $('#title').textContent = 'Відкладені гроші';
-  view.innerHTML = M().jars.map(j => {
-    const last = [...j.entries].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 4);
-    return `<div class="card">
-      <div class="row"><h2 style="margin:0">🐷 ${esc(j.name)}</h2>${j.goal ? `<span class="small muted">${esc(j.goal)}</span>` : ''}</div>
-      <div class="big" style="margin:6px 0">${money(jarTotal(j))}</div>
-      ${last.length ? `<ul class="list small">${last.map(e => `<li><span class="muted">${dayLabel(e.date)}</span><b class="${e.amount < 0 ? 'exp' : 'inc'}">${e.amount < 0 ? '−' : '+'}${money(Math.abs(e.amount))}</b></li>`).join('')}</ul>` : ''}
-      ${sheetMode() && !j.canMove ? '' : `<div class="pair"><button class="btn" data-put="${esc(j.id)}">Відкласти</button><button class="btn ghost" data-take="${esc(j.id)}">Забрати</button></div>`}
-    </div>`;
-  }).join('') + (sheetMode() ? '<p class="muted small">Нову скарбничку можна додати в таблиці: блок «Назва відкладені» внизу аркуша місяця.</p>' : `<button class="btn ghost" id="addJar">+ Нова скарбничка</button>`);
+  const jars = M().jars;
+  const all = jars.reduce((s, j) => s + jarTotal(j), 0);
+  const month = jars.reduce((s, j) => s + jarMonthSaved(j), 0);
+  const ym = todayISO().slice(0, 7);
+  view.innerHTML = `
+    <div class="card jars-sum">
+      <div><div class="label">Відкладено всього</div><div class="big">${money(all)}</div></div>
+      <div><div class="label">За ${esc(monthName(ym).split(' ')[0])}</div><div class="val ${month < 0 ? 'exp' : 'inc'}">${month < 0 ? '−' : '+'}${money(Math.abs(month))}</div></div>
+    </div>
+    <div class="jars-grid">${jars.map(j => {
+      const g = goalInfo(j);
+      const last = j.entries.filter(e => e.date.startsWith(ym) && !(e.date === ym + '-01' && e === j.entries[0] && j.monthSaved !== undefined))
+        .sort((a, b) => b.date.localeCompare(a.date)).slice(0, 4);
+      return `<div class="card jar ${g.reached ? 'reached' : ''}">
+        <div class="row"><h2 style="margin:0">${g.target ? '🎯' : '🐷'} ${esc(j.name)}</h2><button class="link-btn" data-edit="${esc(j.id)}">Змінити</button></div>
+        <div class="big" style="margin:6px 0 2px">${money(g.total)}</div>
+        ${g.target ? `<div class="plan-bar"><i style="width:${g.pct}%"></i></div>
+          <div class="small muted" style="margin-top:4px">${g.reached ? 'Ціль досягнута! 🏆' : `${g.pct}% з ${money(g.target)} · ще ${money(g.left)}`}${j.deadline ? ` · термін: ${esc(monthName(j.deadline).toLowerCase())}` : ''}</div>` : ''}
+        <div class="jar-month">
+          ${g.perMonth && !g.reached ? `<div class="row small"><span>Цього місяця: <b>${money(Math.max(0, g.saved))}</b> з ${money(g.perMonth)}</span><b>${g.monthPct}%</b></div>
+            <div class="plan-bar thin"><i style="width:${g.monthPct}%"></i></div>
+            <div class="small muted">Щоб встигнути, відкладайте по ${money(g.perMonth)} на місяць${g.monthsLeft > 1 ? ` (${g.monthsLeft} міс.)` : ''}</div>`
+          : `<div class="small muted">Цього місяця: ${g.saved < 0 ? '−' : '+'}${money(Math.abs(g.saved))}</div>`}
+        </div>
+        ${last.length ? `<ul class="list small">${last.map(e => `<li><span class="muted">${dayLabel(e.date)}</span><b class="${e.amount < 0 ? 'exp' : 'inc'}">${e.amount < 0 ? '−' : '+'}${money(Math.abs(e.amount))}</b></li>`).join('')}</ul>` : ''}
+        <div class="pair"><button class="btn" data-put="${esc(j.id)}">Відкласти</button><button class="btn ghost" data-take="${esc(j.id)}">Забрати</button></div>
+      </div>`;
+    }).join('')}</div>
+    <button class="btn ghost" id="addJar">+ Нова ціль або скарбничка</button>`;
   view.querySelectorAll('[data-put]').forEach(b => b.onclick = () => openJarMove(b.dataset.put, 1));
   view.querySelectorAll('[data-take]').forEach(b => b.onclick = () => openJarMove(b.dataset.take, -1));
-  if ($('#addJar')) $('#addJar').onclick = openNewJar;
+  view.querySelectorAll('[data-edit]').forEach(b => b.onclick = () => openGoal(b.dataset.edit));
+  $('#addJar').onclick = () => openGoal(null);
 }
 
 function renderStats() {
@@ -711,41 +784,93 @@ function openFixed(i) {
   });
 }
 
-function openJarMove(id, dir) {
+function openJarMove(id, dir, amount) {
   const j = M().jars.find(x => x.id === id);
-  if (sheetMode() && !j.canMove) { alert('Цю скарбничку можна змінити тільки в самій таблиці.'); return; }
+  if (!j) return;
   openSheet(`
     <h3>${dir > 0 ? 'Відкласти в' : 'Забрати з'} «${esc(j.name)}»</h3>
-    <div class="field"><label>Сума, ${esc(state.currency)}</label><input id="fAmt" inputmode="decimal" placeholder="0"></div>
+    <div class="field"><label>Сума, ${esc(state.currency)}</label><input id="fAmt" inputmode="decimal" placeholder="0" value="${amount || ''}"></div>
     <div class="field"><label>Дата</label><input id="fDate" type="date" value="${todayISO()}"></div>
     <button class="btn" id="fSave">Зберегти</button>
-    ${sheetMode() ? '' : '<button class="btn danger" id="fDelJar">Видалити скарбничку</button>'}
   `, () => {
     setTimeout(() => $('#fAmt', sheet).focus(), 50);
     $('#fSave', sheet).onclick = () => {
-      const amount = numVal('#fAmt'); if (!(amount > 0)) return;
-      if (sheetMode()) { sheet.close(); return sheetRun('jar', { jar: j.name, date: $('#fDate', sheet).value || todayISO(), amount: dir * amount }); }
-      j.entries.push({ date: $('#fDate', sheet).value || todayISO(), amount: dir * amount });
-      save(); sheet.close(); render();
-    };
-    if ($('#fDelJar', sheet)) $('#fDelJar', sheet).onclick = () => {
-      if (!confirm('Видалити скарбничку «' + j.name + '» разом з історією?')) return;
-      state.jars = state.jars.filter(x => x !== j); save(); sheet.close(); render();
+      const v = numVal('#fAmt'); if (!(v > 0)) return;
+      sheet.close();
+      jarPut([{ jar: j, amount: dir * v, date: $('#fDate', sheet).value || todayISO() }]);
     };
   });
 }
+// записати рух грошей у скарбнички (одну або кілька) і привітати, якщо ціль місяця чи вся ціль виконана
+function jarPut(moves, after) {
+  const before = moves.map(m => goalInfo(m.jar));
+  const cheers = moves.map((m, i) => {
+    const b = before[i], g = { ...b, total: b.total + m.amount, saved: b.saved + m.amount };
+    if (m.amount <= 0) return null;
+    if (b.target && !b.reached && g.total >= b.target) return { all: true, emoji: '🏆', title: 'Ціль досягнута!', text: `«${esc(m.jar.name)}»: зібрано всю суму ${money(b.target)}. Неймовірно!` };
+    if (b.perMonth && !b.monthDone && g.saved >= b.perMonth) return { all: false, title: 'Вітаю!', text: `План цього місяця для «${esc(m.jar.name)}» виконано. ${CHEERS[Math.floor(Math.random() * CHEERS.length)]}` };
+    return null;
+  }).filter(Boolean);
+  if (sheetMode()) {
+    let chain = Promise.resolve(true);
+    moves.forEach(m => { chain = chain.then(ok => ok && sheetRun('jar', { jar: m.jar.name, date: m.date || todayISO(), amount: m.amount })); });
+    if (after) chain.then(ok => ok && after());
+  } else {
+    moves.forEach(m => m.jar.entries.push({ date: m.date || todayISO(), amount: m.amount }));
+    save(); render();
+    if (after) after();
+  }
+  if (cheers.length) celebrate(cheers[0], cheers[0].all);
+  return cheers.length > 0;
+}
 
-function openNewJar() {
+function openGoal(id) {
+  const j = id ? M().jars.find(x => x.id === id) : null;
+  const g = j ? goalInfo(j) : { total: 0, saved: 0 };
   openSheet(`
-    <h3>Нова скарбничка</h3>
-    <div class="field"><label>Назва</label><input id="fName" placeholder="наприклад, відпустка"></div>
-    <div class="field"><label>Ціль (не обовʼязково)</label><input id="fGoal" placeholder="наприклад, 5000 зл"></div>
-    <button class="btn" id="fSave">Створити</button>
+    <h3>${j ? 'Змінити «' + esc(j.name) + '»' : 'Нова ціль'}</h3>
+    <div class="field"><label>Назва</label><input id="gName" value="${esc(j ? j.name : '')}" placeholder="наприклад, Машина"></div>
+    <div class="pair">
+      <div class="field"><label>Є всього зараз, зл</label><input id="gTotal" inputmode="decimal" value="${g.total || ''}" placeholder="0"></div>
+      <div class="field"><label>З них цього місяця</label><input id="gMonth" inputmode="decimal" value="${g.saved || ''}" placeholder="0"></div>
+    </div>
+    <p class="muted small">Ціль і дата не обовʼязкові. Якщо їх вказати, я порахую, скільки відкладати щомісяця, і додам це в план місяця.</p>
+    <div class="pair">
+      <div class="field"><label>Ціль, зл</label><input id="gTarget" inputmode="decimal" value="${j && j.target ? j.target : ''}" placeholder="наприклад, 8000"></div>
+      <div class="field"><label>До якого місяця</label><input id="gDeadline" type="month" value="${j && j.deadline ? j.deadline : ''}" min="${todayISO().slice(0, 7)}"></div>
+    </div>
+    <div id="gHint" class="goal-hint"></div>
+    <button class="btn" id="gSave">Зберегти</button>
+    ${j ? '<button class="btn danger" id="gDel">Видалити</button>' : ''}
   `, () => {
-    $('#fSave', sheet).onclick = () => {
-      const name = $('#fName', sheet).value.trim(); if (!name) return;
-      state.jars.push({ id: uid(), name, goal: $('#fGoal', sheet).value.trim(), entries: [] });
-      save(); sheet.close(); render();
+    const hint = () => {
+      const t = numVal('#gTarget') || 0, tot = numVal('#gTotal') || 0, mon = numVal('#gMonth') || 0, dl = $('#gDeadline', sheet).value;
+      const info = goalInfo({ entries: [{ date: '2000-01-01', amount: tot }], monthSaved: mon, target: t, deadline: dl });
+      $('#gHint', sheet).innerHTML = info.perMonth ? `Треба відкладати по <b>${money(info.perMonth)}</b> на місяць (${info.monthsLeft} міс.)` : (t && !dl ? 'Вкажіть місяць, і я порахую суму на кожен місяць.' : '');
+    };
+    sheet.querySelectorAll('input').forEach(el => el.oninput = hint); hint();
+    if (!j) setTimeout(() => $('#gName', sheet).focus(), 50);
+    $('#gSave', sheet).onclick = () => {
+      const name = $('#gName', sheet).value.trim();
+      if (!name) { $('#gName', sheet).focus(); return; }
+      if (M().jars.some(x => x !== j && x.name === name)) { alert('Скарбничка з такою назвою вже є.'); return; }
+      const total = numVal('#gTotal') || 0, month = numVal('#gMonth') || 0, target = numVal('#gTarget') || 0, deadline = $('#gDeadline', sheet).value || '';
+      sheet.close();
+      if (sheetMode()) return sheetRun('goal', { name, oldName: j ? j.name : '', total, month, target, deadline });
+      const ym = todayISO().slice(0, 7);
+      const jj = j || (state.jars.push({ id: uid(), name, entries: [] }), state.jars[state.jars.length - 1]);
+      Object.assign(jj, { name, target, deadline, goal: '' });
+      // виправляємо суми записом-коригуванням
+      const cur = goalInfo(jj), dStart = (total - month) - (cur.total - cur.saved), dMonth = month - cur.saved;
+      if (Math.abs(dStart) > 0.001) jj.entries.push({ date: shiftMonth(ym, -1) + '-01', amount: dStart });
+      if (Math.abs(dMonth) > 0.001) jj.entries.push({ date: todayISO(), amount: dMonth });
+      save(); render();
+    };
+    const d = $('#gDel', sheet); if (d) d.onclick = () => {
+      if (!confirm('Видалити «' + j.name + '»? Записи в минулих місяцях таблиці залишаться.')) return;
+      sheet.close();
+      if (sheetMode()) return sheetRun('goalDel', { name: j.name });
+      state.jars = state.jars.filter(x => x !== j); save(); render();
     };
   });
 }

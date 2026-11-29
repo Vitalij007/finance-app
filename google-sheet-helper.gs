@@ -29,6 +29,8 @@ function handle_(p) {
       case 'set': setAmount_(p.date, p.type, Number(p.amount), Number(p.row) || 0); break;
       case 'jar': jarMove_(p.jar, p.date, Number(p.amount)); break;
       case 'plan': planSet_(p.month, p.items || []); break;
+      case 'goal': goalSet_(p); break;
+      case 'goalDel': goalDel_(String(p.name || '')); break;
       default: return out_({ ok: false, error: 'action' });
     }
     SpreadsheetApp.flush();
@@ -118,7 +120,8 @@ function readAll_() {
   const tz = Session.getScriptTimeZone();
   return {
     today: Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd'),
-    months: monthSheets_().map(ms => readMonth_(ms))
+    months: monthSheets_().map(ms => readMonth_(ms)),
+    goals: goalsRead_()
   };
 }
 function readMonth_(ms) {
@@ -260,25 +263,151 @@ function setAmount_(date, type, amount, row) {
   const rg = ms.sh.getRange(row || findDayRow_(ms, d.d), type === 'income' ? 2 : 3);
   if (amount > 0) rg.setValue(amount); else { rg.clearContent(); rg.clearNote(); }
 }
+/* ---------- відкладені гроші ---------- */
+// На аркуші місяця кожна скарбничка це блок у стовпцях E:F: «Назва відкладені», рядки «дата | сума», «Тотал».
+// Перший рядок місяця (1-го числа) це те, що було відкладено на кінець минулого місяця.
+function jarBlocks_(sh) {
+  const v = sh.getDataRange().getValues();
+  const res = []; let cur = null;
+  for (let i = 38; i < v.length; i++) {
+    const e = v[i][4], es = str_(e);
+    if (/відкладені/i.test(es)) { cur = { name: es.replace(/відкладені/i, '').trim(), head: i + 1, total: 0, entries: [] }; res.push(cur); continue; }
+    if (!cur) continue;
+    if (/^Тотал/i.test(es)) { cur.total = i + 1; cur = null; continue; }
+    if (es) { cur = null; continue; }
+    if (e instanceof Date || typeof v[i][5] === 'number') cur.entries.push({ row: i + 1, amount: Number(v[i][5]) || 0, day: e instanceof Date ? e.getDate() : 0 });
+  }
+  return res.filter(b => b.total);
+}
+function jarSum_(b) { return b.entries.reduce((s, x) => s + x.amount, 0); }
+function jarTotalFormula_(sh, b) {
+  sh.getRange(b.total, 6).setFormula('=SUM(F' + (b.head + 1) + ':F' + (b.total - 1) + ')');
+}
+function rowFree_(sh, r) {
+  const x = sh.getRange(r, 5, 1, 2).getValues()[0];
+  return (x[0] === '' || x[0] === null) && (x[1] === '' || x[1] === null);
+}
+function jarCreate_(ms, name, carry) {
+  const sh = ms.sh;
+  const v = sh.getDataRange().getValues();
+  let last = 0;
+  for (let i = 38; i < v.length; i++) if (str_(v[i][4]) || v[i][4] instanceof Date || v[i][5] !== '' && v[i][5] != null) last = i + 1;
+  const head = Math.max(48, last + 3);
+  sh.getRange(head, 5).setValue(name + ' відкладені ');
+  sh.getRange(head + 1, 5, 4, 2).clearContent();
+  if (carry) {
+    sh.getRange(head + 1, 5, 1, 2).setValues([[new Date(ms.y, ms.m - 1, 1), carry]]);
+    sh.getRange(head + 1, 5).setNumberFormat('dd.mm.yyyy');
+  }
+  sh.getRange(head + 5, 5).setValue('Тотал');
+  const b = { name, head, total: head + 5, entries: [] };
+  jarTotalFormula_(sh, b);
+  return b;
+}
+function jarBlock_(ms, name, create) {
+  const b = jarBlocks_(ms.sh).find(x => x.name === name);
+  if (b || !create) return b;
+  return jarCreate_(ms, name, 0);
+}
+function jarAdd_(ms, b, d, amount) {
+  const sh = ms.sh;
+  let row = 0;
+  for (let r = b.head + 1; r < b.total; r++) if (rowFree_(sh, r)) { row = r; break; }
+  if (!row) {
+    if (rowFree_(sh, b.total + 1) && rowFree_(sh, b.total + 2)) {
+      // місця немає: опускаємо рядок «Тотал» на один нижче
+      row = b.total;
+      b.total += 1;
+      sh.getRange(b.total, 5).setValue('Тотал');
+    } else {
+      // і нижче немає місця: обʼєднуємо два найстаріші записи в один
+      const [e1, e2] = b.entries;
+      if (!e2) throw new Error('У блоці «' + b.name + '» немає вільних рядків');
+      sh.getRange(e1.row, 6).setValue(e1.amount + e2.amount);
+      sh.getRange(e2.row, 5, 1, 2).clearContent();
+      row = e2.row;
+    }
+  }
+  sh.getRange(row, 5, 1, 2).setValues([[new Date(d.y, d.m - 1, d.d), amount]]);
+  sh.getRange(row, 5).setNumberFormat('dd.mm.yyyy');
+  jarTotalFormula_(sh, b);
+}
 function jarMove_(jar, date, amount) {
   if (!amount) throw new Error('Неправильна сума');
   const d = parseDate_(date);
   const ms = monthSheetOrCreate_(d.y, d.m);
-  const v = ms.sh.getDataRange().getValues();
-  let head = -1;
-  for (let i = 38; i < v.length; i++) {
-    const es = str_(v[i][4]);
-    if (head < 0 && /відкладені/i.test(es) && es.replace(/відкладені/i, '').trim() === jar) head = i;
-    else if (head >= 0) {
-      if (/^Тотал/i.test(es)) break;
-      if (v[i][4] === '' && v[i][5] === '') {
-        ms.sh.getRange(i + 1, 5, 1, 2).setValues([[new Date(d.y, d.m - 1, d.d), amount]]);
-        ms.sh.getRange(i + 1, 5).setNumberFormat('dd.mm.yyyy');
-        return;
-      }
+  const b = jarBlock_(ms, jar, false);
+  if (!b) throw new Error('На аркуші ' + ms.sh.getName() + ' немає блоку «' + jar + ' відкладені»');
+  jarAdd_(ms, b, d, amount);
+}
+
+/* ---------- цілі (окремий аркуш «Цілі») ---------- */
+const GOALS = 'Цілі';
+function goalsSheet_(create) {
+  const ss = SpreadsheetApp.getActive();
+  let sh = ss.getSheetByName(GOALS);
+  if (!sh && create) {
+    sh = ss.insertSheet(GOALS);
+    sh.getRange(1, 1, 1, 4).setValues([['Назва', 'Ціль, зл', 'До якої дати', 'Створено']]);
+  }
+  return sh;
+}
+function goalsRead_() {
+  const sh = goalsSheet_(false);
+  if (!sh) return [];
+  return sh.getDataRange().getValues().slice(1).filter(r => str_(r[0])).map(r => ({
+    name: str_(r[0]), target: num_(r[1]) || 0,
+    deadline: r[2] instanceof Date ? iso_(r[2]).slice(0, 7) : '',
+    created: r[3] instanceof Date ? iso_(r[3]) : ''
+  }));
+}
+function todayParts_() {
+  const t = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
+  return parseDate_(t);
+}
+function goalSet_(p) {
+  const name = String(p.name || '').trim().replace(/відкладені/ig, '').trim();
+  if (!name) throw new Error('Вкажіть назву');
+  const old = String(p.oldName || '').trim() || name;
+  const sh = goalsSheet_(true);
+  const v = sh.getDataRange().getValues();
+  let row = 0;
+  for (let i = 1; i < v.length; i++) if (str_(v[i][0]) === old) { row = i + 1; break; }
+  if (!row) { row = Math.max(v.length, 1) + 1; for (let i = 1; i < v.length; i++) if (!str_(v[i][0])) { row = i + 1; break; } }
+  const t = todayParts_();
+  const dl = String(p.deadline || '').match(/^(\d{4})-(\d\d)/);
+  const created = row <= v.length && v[row - 1][3] instanceof Date ? v[row - 1][3] : new Date(t.y, t.m - 1, t.d);
+  sh.getRange(row, 1, 1, 4).setValues([[name, Number(p.target) > 0 ? Number(p.target) : '', dl ? new Date(+dl[1], +dl[2], 0) : '', created]]);
+  sh.getRange(row, 3, 1, 2).setNumberFormat('dd.mm.yyyy');
+  // скарбничка на аркуші поточного місяця
+  const ms = monthSheetOrCreate_(t.y, t.m);
+  let b = jarBlock_(ms, old, false);
+  if (b && old !== name) { ms.sh.getRange(b.head, 5).setValue(name + ' відкладені '); b.name = name; }
+  if (!b) b = jarBlock_(ms, name, true);
+  // «скільки є всього» і «з них відкладено цього місяця»: перший рядок 1-го числа = що було на початок місяця
+  if (p.total !== undefined && p.total !== null && p.total !== '') {
+    const total = Number(p.total) || 0, mon = Number(p.month) || 0;
+    const sum = jarSum_(b), carry = b.entries.length && b.entries[0].day === 1 ? b.entries[0].amount : 0;
+    if (Math.abs(total - sum) > 0.001 || Math.abs(mon - (sum - carry)) > 0.001) {
+      const s2 = ms.sh;
+      if (b.total > b.head + 1) s2.getRange(b.head + 1, 5, b.total - b.head - 1, 2).clearContent();
+      let r = b.head + 1;
+      if (total - mon) { s2.getRange(r, 5, 1, 2).setValues([[new Date(t.y, t.m - 1, 1), Math.round((total - mon) * 100) / 100]]); s2.getRange(r, 5).setNumberFormat('dd.mm.yyyy'); r++; }
+      if (mon) { s2.getRange(r, 5, 1, 2).setValues([[new Date(t.y, t.m - 1, t.d), mon]]); s2.getRange(r, 5).setNumberFormat('dd.mm.yyyy'); }
+      jarTotalFormula_(s2, b);
     }
   }
-  throw new Error(head < 0 ? 'На аркуші ' + ms.sh.getName() + ' немає блоку «' + jar + ' відкладені»' : 'У блоці «' + jar + '» закінчилися вільні рядки');
+}
+function goalDel_(name) {
+  const sh = goalsSheet_(false);
+  if (sh) {
+    const v = sh.getDataRange().getValues();
+    for (let i = v.length - 1; i >= 1; i--) if (str_(v[i][0]) === name) sh.deleteRow(i + 1);
+  }
+  const t = todayParts_();
+  const ms = sheetFor_(t.y, t.m);
+  const b = ms && jarBlock_(ms, name, false);
+  if (b) ms.sh.getRange(b.head, 5, b.total - b.head + 1, 2).clearContent();
 }
 
 /** Новий місяць: копія попереднього аркуша з очищеними сумами */
@@ -317,6 +446,16 @@ function createMonth_(y, m) {
     if (h.indexOf('✅') === 0) sh.getRange(i + 1, 8).setValue(h.replace(/^✅\s*/, ''));
     if (h && !/^План/i.test(h) && typeof all2[i][10] === 'number') sh.getRange(i + 1, 11).clearContent();
   }
+  // скарбнички: у новому місяці один рядок 1-го числа з тим, що відкладено на кінець минулого
+  jarBlocks_(sh).forEach(b => {
+    const sum = jarSum_(b);
+    if (b.total > b.head + 1) sh.getRange(b.head + 1, 5, b.total - b.head - 1, 2).clearContent();
+    if (sum) {
+      sh.getRange(b.head + 1, 5, 1, 2).setValues([[new Date(y, m - 1, 1), sum]]);
+      sh.getRange(b.head + 1, 5).setNumberFormat('dd.mm.yyyy');
+    }
+    jarTotalFormula_(sh, b);
+  });
   return ms;
 }
 
