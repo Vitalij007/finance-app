@@ -71,10 +71,10 @@ function buildSheetModel(data) {
     const total = entries.reduce((s, x) => s + x.amount, 0);
     const g = goals[name] || {};
     return { id: name, name, entries: entries.map(x => ({ date: x.date, amount: x.amount })), canMove: true, month: jm.month,
-      monthSaved: jm.month === curYm ? total - carry : 0, target: g.target || 0, deadline: g.deadline || '' };
+      monthSaved: jm.month === curYm ? total - carry : 0, target: g.target || 0, deadline: g.deadline || '', cur: g.cur || '' };
   }) : [];
   // ціль без скарбнички в таблиці (ще не створена на аркуші місяця)
-  Object.values(goals).forEach(g => { if (!jars.some(j => j.name === g.name)) jars.push({ id: g.name, name: g.name, entries: [], canMove: true, monthSaved: 0, target: g.target || 0, deadline: g.deadline || '' }); });
+  Object.values(goals).forEach(g => { if (!jars.some(j => j.name === g.name)) jars.push({ id: g.name, name: g.name, entries: [], canMove: true, monthSaved: 0, target: g.target || 0, deadline: g.deadline || '', cur: g.cur || '' }); });
   return { transactions: tx, fixed, jars, monthExtras: extras, balance, currency: 'зл', curYm };
 }
 
@@ -148,6 +148,7 @@ window.App = {
     state = data && data.app === 'moi-finansy' ? Object.assign(emptyState(), data) : null;
     auth = 'in';
     if (state && state.skin) applySkin(state.skin);
+    if (state) { state.currency = curSym(); loadRates(); }
     if (sheetMode()) {
       if (!sheetModel) loadSheetCache();
       if (hadSheet !== state.sheet.url) { render(); return refreshSheet(); }
@@ -171,7 +172,28 @@ function importData(obj) {
 
 /* ---------- розрахунки ---------- */
 const nf = new Intl.NumberFormat('uk-UA', { maximumFractionDigits: 2 });
-const money = n => nf.format(Math.round(n * 100) / 100) + ' зл';
+/* ---------- валюти ---------- */
+// Основна валюта: у ній показуються всі доходи й витрати (суми не перераховуються, змінюється лише позначка).
+// Скарбничка може мати свою валюту: тоді вона перераховується в основну за курсом НБП.
+const CUR = { PLN: { sym: 'зл', name: 'Злоті' }, USD: { sym: '$', name: 'Долар' }, EUR: { sym: '€', name: 'Євро' }, UAH: { sym: '₴', name: 'Гривня' } };
+const mainCur = () => (state && CUR[state.mainCur]) ? state.mainCur : 'PLN';
+const curSym = c => (CUR[c || mainCur()] || CUR.PLN).sym;
+const money = (n, c) => nf.format(Math.round(n * 100) / 100) + ' ' + curSym(c);
+const RATES_KEY = 'moi-finansy-rates';
+// приблизні курси на випадок, якщо інтернет-курс не завантажився (злотих за 1 одиницю)
+let rates = { PLN: 1, USD: 3.65, EUR: 4.22, UAH: 0.088, date: '', approx: true };
+try { const r = JSON.parse(localStorage.getItem(RATES_KEY)); if (r && r.USD) rates = r; } catch (e) {}
+async function loadRates() {
+  if (rates.date === todayISO()) return;
+  try {
+    const r = await fetch('https://api.nbp.pl/api/exchangerates/tables/A/?format=json');
+    const t = (await r.json())[0];
+    const n = { PLN: 1, date: todayISO(), nbp: t.effectiveDate };
+    t.rates.forEach(x => { if (CUR[x.code]) n[x.code] = x.mid; });
+    if (n.USD && n.EUR && n.UAH) { rates = n; localStorage.setItem(RATES_KEY, JSON.stringify(rates)); if (auth === 'in' && state) render(); }
+  } catch (e) { /* лишаємо збережений або приблизний курс */ }
+}
+const toMain = (n, c) => (!c || c === mainCur()) ? n : n * (rates[c] || 1) / (rates[mainCur()] || 1);
 const signed = t => (t.type === 'income' ? 1 : -1) * t.amount;
 
 function balance() {
@@ -313,7 +335,7 @@ function renderHome() {
   const { inc, exp } = totals(monthTx(ym));
   const fixedSum = M().fixed.reduce((s, f) => s + (f.amount || 0), 0);
   const recent = [...M().transactions].sort((a, b) => b.date.localeCompare(a.date) || (b.createdAt || 0) - (a.createdAt || 0)).slice(0, 6);
-  const jarsSum = M().jars.reduce((s, j) => s + jarTotal(j), 0);
+  const jarsSum = M().jars.reduce((s, j) => s + toMain(jarTotal(j), j.cur), 0);
   view.innerHTML = `
     <div class="card">
       <h2>Зараз у вас</h2>
@@ -391,7 +413,7 @@ const pctOf = (a, b) => b > 0 ? Math.min(100, Math.round(a / b * 100)) : 0;
 function goalRows(ym) {
   if (ym !== todayISO().slice(0, 7)) return [];
   return M().jars.map(j => ({ j, g: goalInfo(j) })).filter(x => x.g.perMonth > 0 && !x.g.reached)
-    .map(({ j, g }) => ({ name: j.name, amount: g.perMonth, got: Math.max(0, g.saved), done: g.monthDone, goal: j.id }));
+    .map(({ j, g }) => ({ name: j.name, amount: g.perMonth, got: Math.max(0, g.saved), done: g.monthDone, goal: j.id, cur: j.cur || '' }));
 }
 function planCard(ym) {
   const plan = planOf(ym).concat(goalRows(ym));
@@ -400,8 +422,8 @@ function planCard(ym) {
     <p class="muted small">План ще не складено. Запишіть цілі на цей місяць і скільки грошей на кожну, а потім розподіляйте дохід між ними.</p>
     <button class="btn" data-plan-edit>Скласти план</button></div>`;
   const done = plan.filter(planDone).length;
-  const target = plan.reduce((s, p) => s + planTarget(p), 0);
-  const got = plan.reduce((s, p) => s + (planDone(p) ? planTarget(p) : Math.min(planGot(p), planTarget(p))), 0);
+  const target = plan.reduce((s, p) => s + toMain(planTarget(p), p.cur), 0);
+  const got = plan.reduce((s, p) => s + toMain(planDone(p) ? planTarget(p) : Math.min(planGot(p), planTarget(p)), p.cur), 0);
   const pct = target ? pctOf(got, target) : pctOf(done, plan.length);
   const open = plan.some(p => !planDone(p) && planTarget(p) > 0);
   return `<div class="card plan-card ${done === plan.length ? 'all-done' : ''}" data-ym="${ym}">
@@ -419,7 +441,7 @@ function planCard(ym) {
       <span class="check goal">${d ? '✓' : '🎯'}</span>
       <div class="pbody">
         <div class="ptop"><span class="pname">${esc(p.name)} <span class="small muted">· ціль</span></span><b>${pp}%</b></div>
-        <div class="plan-bar thin"><i style="width:${pp}%"></i></div><div class="small muted">${money(g)} з ${money(t)} цього місяця${!d ? ` · ще ${money(t - g)}` : ''}</div>
+        <div class="plan-bar thin"><i style="width:${pp}%"></i></div><div class="small muted">${money(g, p.cur)} з ${money(t, p.cur)} цього місяця${!d ? ` · ще ${money(t - g, p.cur)}` : ''}</div>
       </div></li>`;
       return `<li class="${d ? 'done' : ''}" data-plan-i="${i}">
       <button class="check" data-plan-check="${i}" aria-label="${d ? 'Зняти позначку' : 'Позначити виконаним'}">${d ? '✓' : ''}</button>
@@ -498,22 +520,22 @@ function openDistribute(ym, amount) {
   const items = copyPlan(ym);
   const before = copyPlan(ym);
   const rows = items.map((p, i) => ({ i, name: p.name, left: planTarget(p) - planGot(p), ok: !planDone(p) && planTarget(p) > 0 }))
-    .filter(r => r.ok).concat(goalRows(ym).filter(r => !r.done).map(r => ({ goal: r.goal, name: r.name, left: r.amount - r.got })));
+    .filter(r => r.ok).concat(goalRows(ym).filter(r => !r.done).map(r => ({ goal: r.goal, name: r.name, left: r.amount - r.got, cur: r.cur })));
   if (!rows.length) return;
   openSheet(`
     <h3>Розподілити гроші</h3>
     <p class="muted small">Впишіть, скільки з цих грошей іде на кожну ціль. 🎯 означає, що гроші одразу підуть у скарбничку. Залишок просто лишається у вас.</p>
     <div class="field"><label>Скільки розподіляєте, ${esc(state.currency)}</label><input id="dTotal" inputmode="decimal" value="${amount || ''}" placeholder="наприклад, 1000"></div>
-    <div id="dRows">${rows.map((r, k) => `<div class="split-row"><div><div>${r.goal ? '🎯 ' : ''}${esc(r.name)}</div><div class="small muted">ще потрібно ${money(r.left)}</div></div>
-        <input data-k="${k}" inputmode="decimal" placeholder="0"></div>`).join('')}</div>
-    <div class="row split-left"><span class="muted">Залишилось розподілити</span><b id="dLeft">0 зл</b></div>
+    <div id="dRows">${rows.map((r, k) => `<div class="split-row"><div><div>${r.goal ? '🎯 ' : ''}${esc(r.name)}</div><div class="small muted">ще потрібно ${money(r.left, r.cur)}</div></div>
+        <input data-k="${k}" inputmode="decimal" placeholder="0 ${esc(curSym(r.cur))}"></div>`).join('')}</div>
+    <div class="row split-left"><span class="muted">Залишилось розподілити</span><b id="dLeft">0</b></div>
     <button class="btn ghost" id="dAuto">Розкласти автоматично по черзі</button>
     <button class="btn" id="dSave">Зберегти</button>
   `, () => {
     const val = el => { const v = parseFloat(String(el.value).replace(/\s/g, '').replace(',', '.')); return v > 0 ? v : 0; };
     const inputs = [...sheet.querySelectorAll('#dRows input')];
     const upd = () => {
-      const left = val($('#dTotal', sheet)) - inputs.reduce((s, el) => s + val(el), 0);
+      const left = val($('#dTotal', sheet)) - inputs.reduce((s, el) => s + toMain(val(el), rows[+el.dataset.k].cur), 0);
       $('#dLeft', sheet).textContent = (left < 0 ? '−' : '') + money(Math.abs(left));
       $('#dLeft', sheet).className = left < 0 ? 'exp' : '';
     };
@@ -522,7 +544,7 @@ function openDistribute(ym, amount) {
     setTimeout(() => (amount ? inputs[0] : $('#dTotal', sheet)).focus(), 50);
     $('#dAuto', sheet).onclick = () => {
       let rest = val($('#dTotal', sheet));
-      inputs.forEach(el => { const need = rows[+el.dataset.k].left; const put = Math.min(need, rest); el.value = put > 0 ? Math.round(put * 100) / 100 : ''; rest -= Math.max(put, 0); });
+      inputs.forEach(el => { const r = rows[+el.dataset.k], need = toMain(r.left, r.cur); const put = Math.min(need, rest); el.value = put > 0 ? Math.round((r.cur && r.cur !== mainCur() ? put / toMain(1, r.cur) : put) * 100) / 100 : ''; rest -= Math.max(put, 0); });
       upd();
     };
     $('#dSave', sheet).onclick = () => {
@@ -620,8 +642,8 @@ function renderFixed() {
 function renderJars() {
   $('#title').textContent = 'Відкладені гроші';
   const jars = M().jars;
-  const all = jars.reduce((s, j) => s + jarTotal(j), 0);
-  const month = jars.reduce((s, j) => s + jarMonthSaved(j), 0);
+  const all = jars.reduce((s, j) => s + toMain(jarTotal(j), j.cur), 0);
+  const month = jars.reduce((s, j) => s + toMain(jarMonthSaved(j), j.cur), 0);
   const ym = todayISO().slice(0, 7);
   view.innerHTML = `
     <div class="card jars-sum">
@@ -634,16 +656,16 @@ function renderJars() {
         .sort((a, b) => b.date.localeCompare(a.date)).slice(0, 4);
       return `<div class="card jar ${g.reached ? 'reached' : ''}">
         <div class="row"><h2 style="margin:0">${g.target ? '🎯' : '🐷'} ${esc(j.name)}</h2><button class="link-btn" data-edit="${esc(j.id)}">Змінити</button></div>
-        <div class="big" style="margin:6px 0 2px">${money(g.total)}</div>
+        <div class="big" style="margin:6px 0 2px">${money(g.total, j.cur)}</div>${j.cur && j.cur !== mainCur() ? `<div class="small muted">≈ ${money(toMain(g.total, j.cur))} за курсом НБП</div>` : ''}
         ${g.target ? `<div class="plan-bar"><i style="width:${g.pct}%"></i></div>
-          <div class="small muted" style="margin-top:4px">${g.reached ? 'Ціль досягнута! 🏆' : `${g.pct}% з ${money(g.target)} · ще ${money(g.left)}`}${j.deadline ? ` · термін: ${esc(monthName(j.deadline).toLowerCase())}` : ''}</div>` : ''}
+          <div class="small muted" style="margin-top:4px">${g.reached ? 'Ціль досягнута! 🏆' : `${g.pct}% з ${money(g.target, j.cur)} · ще ${money(g.left, j.cur)}`}${j.deadline ? ` · термін: ${esc(monthName(j.deadline).toLowerCase())}` : ''}</div>` : ''}
         <div class="jar-month">
-          ${g.perMonth && !g.reached ? `<div class="row small"><span>Цього місяця: <b>${money(Math.max(0, g.saved))}</b> з ${money(g.perMonth)}</span><b>${g.monthPct}%</b></div>
+          ${g.perMonth && !g.reached ? `<div class="row small"><span>Цього місяця: <b>${money(Math.max(0, g.saved), j.cur)}</b> з ${money(g.perMonth, j.cur)}</span><b>${g.monthPct}%</b></div>
             <div class="plan-bar thin"><i style="width:${g.monthPct}%"></i></div>
-            <div class="small muted">Щоб встигнути, відкладайте по ${money(g.perMonth)} на місяць${g.monthsLeft > 1 ? ` (${g.monthsLeft} міс.)` : ''}</div>`
-          : `<div class="small muted">Цього місяця: ${g.saved < 0 ? '−' : '+'}${money(Math.abs(g.saved))}</div>`}
+            <div class="small muted">Щоб встигнути, відкладайте по ${money(g.perMonth, j.cur)} на місяць${g.monthsLeft > 1 ? ` (${g.monthsLeft} міс.)` : ''}</div>`
+          : `<div class="small muted">Цього місяця: ${g.saved < 0 ? '−' : '+'}${money(Math.abs(g.saved), j.cur)}</div>`}
         </div>
-        ${last.length ? `<ul class="list small">${last.map(e => `<li><span class="muted">${dayLabel(e.date)}</span><b class="${e.amount < 0 ? 'exp' : 'inc'}">${e.amount < 0 ? '−' : '+'}${money(Math.abs(e.amount))}</b></li>`).join('')}</ul>` : ''}
+        ${last.length ? `<ul class="list small">${last.map(e => `<li><span class="muted">${dayLabel(e.date)}</span><b class="${e.amount < 0 ? 'exp' : 'inc'}">${e.amount < 0 ? '−' : '+'}${money(Math.abs(e.amount), j.cur)}</b></li>`).join('')}</ul>` : ''}
         <div class="pair"><button class="btn" data-put="${esc(j.id)}">Відкласти</button><button class="btn ghost" data-take="${esc(j.id)}">Забрати</button></div>
       </div>`;
     }).join('')}</div>
@@ -845,7 +867,7 @@ function jarPut(moves, after) {
   const cheers = moves.map((m, i) => {
     const b = before[i], g = { ...b, total: b.total + m.amount, saved: b.saved + m.amount };
     if (m.amount <= 0) return null;
-    if (b.target && !b.reached && g.total >= b.target) return { all: true, emoji: '🏆', title: 'Ціль досягнута!', text: `«${esc(m.jar.name)}»: зібрано всю суму ${money(b.target)}. Неймовірно!` };
+    if (b.target && !b.reached && g.total >= b.target) return { all: true, emoji: '🏆', title: 'Ціль досягнута!', text: `«${esc(m.jar.name)}»: зібрано всю суму ${money(b.target, m.jar.cur)}. Неймовірно!` };
     if (b.perMonth && !b.monthDone && g.saved >= b.perMonth) return { all: false, title: 'Вітаю!', text: `План цього місяця для «${esc(m.jar.name)}» виконано. ${CHEERS[Math.floor(Math.random() * CHEERS.length)]}` };
     return null;
   }).filter(Boolean);
@@ -868,23 +890,26 @@ function openGoal(id) {
   openSheet(`
     <h3>${j ? 'Змінити «' + esc(j.name) + '»' : 'Нова ціль'}</h3>
     <div class="field"><label>Назва</label><input id="gName" value="${esc(j ? j.name : '')}" placeholder="наприклад, Машина"></div>
+    <div class="field"><label>Валюта скарбнички</label><div class="seg cur-seg">${Object.entries(CUR).map(([c, x]) => `<button data-cur="${c}" class="${((j && j.cur) || mainCur()) === c ? 'on' : ''}">${x.sym} ${x.name}</button>`).join('')}</div></div>
     <div class="pair">
-      <div class="field"><label>Є всього зараз, зл</label><input id="gTotal" inputmode="decimal" value="${g.total || ''}" placeholder="0"></div>
+      <div class="field"><label>Є всього зараз</label><input id="gTotal" inputmode="decimal" value="${g.total || ''}" placeholder="0"></div>
       <div class="field"><label>З них цього місяця</label><input id="gMonth" inputmode="decimal" value="${g.saved || ''}" placeholder="0"></div>
     </div>
     <p class="muted small">Ціль і дата не обовʼязкові. Якщо їх вказати, я порахую, скільки відкладати щомісяця, і додам це в план місяця.</p>
     <div class="pair">
-      <div class="field"><label>Ціль, зл</label><input id="gTarget" inputmode="decimal" value="${j && j.target ? j.target : ''}" placeholder="наприклад, 8000"></div>
+      <div class="field"><label>Ціль (сума)</label><input id="gTarget" inputmode="decimal" value="${j && j.target ? j.target : ''}" placeholder="наприклад, 8000"></div>
       <div class="field"><label>До якого місяця</label><input id="gDeadline" type="month" value="${j && j.deadline ? j.deadline : ''}" min="${todayISO().slice(0, 7)}"></div>
     </div>
     <div id="gHint" class="goal-hint"></div>
     <button class="btn" id="gSave">Зберегти</button>
     ${j ? '<button class="btn danger" id="gDel">Видалити</button>' : ''}
   `, () => {
+    let gcur = (j && j.cur) || mainCur();
+    sheet.querySelectorAll('[data-cur]').forEach(b => b.onclick = () => { gcur = b.dataset.cur; sheet.querySelectorAll('[data-cur]').forEach(x => x.classList.toggle('on', x === b)); hint(); });
     const hint = () => {
       const t = numVal('#gTarget') || 0, tot = numVal('#gTotal') || 0, mon = numVal('#gMonth') || 0, dl = $('#gDeadline', sheet).value;
       const info = goalInfo({ entries: [{ date: '2000-01-01', amount: tot }], monthSaved: mon, target: t, deadline: dl });
-      $('#gHint', sheet).innerHTML = info.perMonth ? `Треба відкладати по <b>${money(info.perMonth)}</b> на місяць (${info.monthsLeft} міс.)` : (t && !dl ? 'Вкажіть місяць, і я порахую суму на кожен місяць.' : '');
+      $('#gHint', sheet).innerHTML = info.perMonth ? `Треба відкладати по <b>${money(info.perMonth, gcur)}</b> на місяць (${info.monthsLeft} міс.)` : (t && !dl ? 'Вкажіть місяць, і я порахую суму на кожен місяць.' : '');
     };
     sheet.querySelectorAll('input').forEach(el => el.oninput = hint); hint();
     if (!j) setTimeout(() => $('#gName', sheet).focus(), 50);
@@ -894,12 +919,13 @@ function openGoal(id) {
       if (M().jars.some(x => x !== j && x.name === name)) { alert('Скарбничка з такою назвою вже є.'); return; }
       const total = numVal('#gTotal') || 0, month = numVal('#gMonth') || 0, target = numVal('#gTarget') || 0, deadline = $('#gDeadline', sheet).value || '';
       sheet.close();
-      if (sheetMode()) return sheetRun('goal', { name, oldName: j ? j.name : '', total, month, target, deadline });
+      const cur = gcur === mainCur() && !(j && j.cur) ? '' : gcur;
+      if (sheetMode()) return sheetRun('goal', { name, oldName: j ? j.name : '', total, month, target, deadline, cur });
       const ym = todayISO().slice(0, 7);
       const jj = j || (state.jars.push({ id: uid(), name, entries: [] }), state.jars[state.jars.length - 1]);
-      Object.assign(jj, { name, target, deadline, goal: '' });
+      Object.assign(jj, { name, target, deadline, goal: '', cur });
       // виправляємо суми записом-коригуванням
-      const cur = goalInfo(jj), dStart = (total - month) - (cur.total - cur.saved), dMonth = month - cur.saved;
+      const gi = goalInfo(jj), dStart = (total - month) - (gi.total - gi.saved), dMonth = month - gi.saved;
       if (Math.abs(dStart) > 0.001) jj.entries.push({ date: shiftMonth(ym, -1) + '-01', amount: dStart });
       if (Math.abs(dMonth) > 0.001) jj.entries.push({ date: todayISO(), amount: dMonth });
       save(); render();
@@ -917,7 +943,10 @@ function openSettings() {
   const sm = sheetMode();
   openSheet(`
     <h3>Налаштування</h3>
-    ${state ? `<div class="label">Оформлення</div>
+    ${state ? `<div class="label">Основна валюта</div>
+    <div class="seg cur-seg" id="mainCur">${Object.entries(CUR).map(([c, x]) => `<button data-main-cur="${c}" class="${mainCur() === c ? 'on' : ''}">${x.sym} ${x.name}</button>`).join('')}</div>
+    <p class="muted small" style="margin-top:6px">У ній показуються всі доходи й витрати. Суми не перераховуються, змінюється лише позначка валюти.${rates.nbp ? ` Курс для скарбничок: НБП від ${esc(rates.nbp)}.` : ''}</p>
+    <div class="label">Оформлення</div>
     <div class="skins">${SKINS.map(([k, n, g]) => `<button data-skin-pick="${k}" class="${(document.documentElement.dataset.skin || 'base') === k ? 'on' : ''}"><i style="background:${g}"></i>${n}</button>`).join('')}</div>
     <div class="card" style="background:var(--bg);margin-top:12px"><h2>📗 Google Таблиця</h2>
       ${sm ? `<p class="small">Підключено. Усі зміни записуються у вашу таблицю, а зміни з таблиці зʼявляються тут.</p>
@@ -928,7 +957,7 @@ function openSettings() {
         <div class="field"><label>Секретний код</label><input id="fTok"></div>
         <button class="btn" id="fLink">Підключити таблицю</button>`}
     </div>` : ''}
-    ${state && !sm ? `<div class="field"><label>Скільки грошей у вас зараз насправді, зл</label><input id="fBal" inputmode="decimal" value="${Math.round(balance() * 100) / 100}"></div>
+    ${state && !sm ? `<div class="field"><label>Скільки грошей у вас зараз насправді, ${curSym()}</label><input id="fBal" inputmode="decimal" value="${Math.round(balance() * 100) / 100}"></div>
     <button class="btn ghost" id="fBalSave">Виправити залишок</button>
     <button class="btn ghost" id="fExport">Зберегти копію даних</button>
     <button class="btn ghost" id="fImport">Завантажити дані з файлу</button>` : ''}
@@ -938,6 +967,10 @@ function openSettings() {
     <p class="muted small">Ви увійшли як ${esc(window.Cloud && window.Cloud.email() || '')}. Бачите свої дані тільки ви.</p>
   `, () => {
     const on = (id, f) => { const el = $(id, sheet); if (el) el.onclick = f; };
+    sheet.querySelectorAll('[data-main-cur]').forEach(b => b.onclick = () => {
+      state.mainCur = b.dataset.mainCur; state.currency = curSym(); save();
+      sheet.querySelectorAll('[data-main-cur]').forEach(x => x.classList.toggle('on', x === b)); render();
+    });
     sheet.querySelectorAll('[data-skin-pick]').forEach(b => b.onclick = () => {
       const k = b.dataset.skinPick; applySkin(k); state.skin = k; save();
       sheet.querySelectorAll('[data-skin-pick]').forEach(x => x.classList.toggle('on', x === b));

@@ -431,3 +431,6 @@ html[data-skin="sunset"] dialog { background: #251829; }
 .fixed-list li span:first-child { flex: 1; }
 .fixed-list .edit-ico { font-size: 13px; opacity: .45; }
 .fixed-list li:hover .edit-ico { opacity: 1; }
+.cur-seg { grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.cur-seg button { padding: 10px 4px; font-size: 13px; color: var(--text); }
+.cur-seg button.on { background: var(--accent); border-color: var(--accent); color: #fff; }

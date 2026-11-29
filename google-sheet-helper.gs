@@ -387,7 +387,7 @@ function goalsSheet_(create) {
   let sh = ss.getSheetByName(GOALS);
   if (!sh && create) {
     sh = ss.insertSheet(GOALS);
-    sh.getRange(1, 1, 1, 4).setValues([['Назва', 'Ціль, зл', 'До якої дати', 'Створено']]);
+    sh.getRange(1, 1, 1, 5).setValues([['Назва', 'Ціль', 'До якої дати', 'Створено', 'Валюта']]);
   }
   return sh;
 }
@@ -397,7 +397,8 @@ function goalsRead_() {
   return sh.getDataRange().getValues().slice(1).filter(r => str_(r[0])).map(r => ({
     name: str_(r[0]), target: num_(r[1]) || 0,
     deadline: r[2] instanceof Date ? iso_(r[2]).slice(0, 7) : '',
-    created: r[3] instanceof Date ? iso_(r[3]) : ''
+    created: r[3] instanceof Date ? iso_(r[3]) : '',
+    cur: str_(r[4]).toUpperCase()
   }));
 }
 function todayParts_() {
@@ -416,7 +417,8 @@ function goalSet_(p) {
   const t = todayParts_();
   const dl = String(p.deadline || '').match(/^(\d{4})-(\d\d)/);
   const created = row <= v.length && v[row - 1][3] instanceof Date ? v[row - 1][3] : new Date(t.y, t.m - 1, t.d);
-  sh.getRange(row, 1, 1, 4).setValues([[name, Number(p.target) > 0 ? Number(p.target) : '', dl ? new Date(+dl[1], +dl[2], 0) : '', created]]);
+  sh.getRange(row, 1, 1, 5).setValues([[name, Number(p.target) > 0 ? Number(p.target) : '', dl ? new Date(+dl[1], +dl[2], 0) : '', created, /^(PLN|USD|EUR|UAH)$/.test(p.cur || '') ? p.cur : '']]);
+  if (!str_(sh.getRange(1, 5).getValue())) sh.getRange(1, 5).setValue('Валюта');
   sh.getRange(row, 3, 1, 2).setNumberFormat('dd.mm.yyyy');
   // скарбничка на аркуші поточного місяця
   const ms = monthSheetOrCreate_(t.y, t.m);
