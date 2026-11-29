@@ -236,17 +236,24 @@ function jarMonthSaved(j) {
   const ym = todayISO().slice(0, 7);
   return j.entries.filter(e => e.date.startsWith(ym)).reduce((s, e) => s + e.amount, 0);
 }
+// скільки покладено в скарбничку цього місяця (лише внески, без того, що забрали)
+function jarMonthIn(j) {
+  const ym = todayISO().slice(0, 7);
+  return j.entries.filter((e, k) => e.date.startsWith(ym) && e.amount > 0 && !(k === 0 && j.monthSaved !== undefined && e.date === ym + '-01')).reduce((s, e) => s + e.amount, 0);
+}
 // усе про ціль: скільки є, скільки треба щомісяця, відсотки
 function goalInfo(j) {
   const ym = todayISO().slice(0, 7);
-  const total = jarTotal(j), saved = jarMonthSaved(j), start = total - saved;
+  const total = jarTotal(j), saved = jarMonthSaved(j), put = jarMonthIn(j);
   const target = Number(j.target) || 0;
   const monthsLeft = j.deadline ? Math.max(1, monthsBetween(ym, j.deadline) + 1) : 0;
-  const perMonth = target && monthsLeft ? Math.max(0, Math.ceil((target - start) / monthsLeft)) : 0;
-  return { total, saved, target, monthsLeft, perMonth, left: Math.max(0, target - total),
+  // скільки ви самі запланували відкласти цього місяця (рядок «🎯 Назва» у плані місяця)
+  const pi = j.name ? goalPlanItem(ym, j.name) : null;
+  const perMonth = j.planned !== undefined ? j.planned : (pi ? planNum(pi.amount) : 0);
+  return { total, saved, put, target, monthsLeft, perMonth, left: Math.max(0, target - total),
     pct: target ? Math.min(100, Math.round(total / target * 100)) : 0,
-    monthPct: perMonth ? Math.min(100, Math.round(Math.max(0, saved) / perMonth * 100)) : 0,
-    reached: target > 0 && total >= target, monthDone: perMonth > 0 && saved >= perMonth };
+    monthPct: perMonth ? Math.min(100, Math.round(put / perMonth * 100)) : 0,
+    reached: target > 0 && total >= target, monthDone: perMonth > 0 && put >= perMonth };
 }
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -410,13 +417,34 @@ const planGot = p => Math.max(0, Number(p.got) || 0);
 const planDone = p => !!p.done || (planTarget(p) > 0 && planGot(p) >= planTarget(p));
 const pctOf = (a, b) => b > 0 ? Math.min(100, Math.round(a / b * 100)) : 0;
 // цілі зі скарбничок, які мають суму на цей місяць, показуються в плані окремими рядками
+const GOAL_MARK = '🎯 ';
+const isGoalItem = p => String(p.name || '').startsWith('🎯');
+const goalItemName = p => String(p.name || '').replace(/^🎯\s*/, '');
+function goalPlanItem(ym, name) { return planOf(ym).find(p => isGoalItem(p) && goalItemName(p) === name); }
+// рядки плану, повʼязані зі скарбничками: скільки відкладено береться прямо зі скарбнички
 function goalRows(ym) {
-  if (ym !== todayISO().slice(0, 7)) return [];
-  return M().jars.map(j => ({ j, g: goalInfo(j) })).filter(x => x.g.perMonth > 0 && !x.g.reached)
-    .map(({ j, g }) => ({ name: j.name, amount: g.perMonth, got: Math.max(0, g.saved), done: g.monthDone, goal: j.id, cur: j.cur || '' }));
+  const cur = ym === todayISO().slice(0, 7);
+  return planOf(ym).map((p, i) => ({ p, i })).filter(x => isGoalItem(x.p)).map(({ p, i }) => {
+    const j = M().jars.find(x => x.name === goalItemName(p));
+    const amount = planNum(p.amount), got = j && cur ? jarMonthIn(j) : planGot(p);
+    return { name: goalItemName(p), amount, got, done: amount > 0 && got >= amount, goal: j ? j.id : '', cur: j ? j.cur || '' : '', idx: i };
+  });
+}
+// записати в план поточного місяця, скільки хочу відкласти в скарбничку (0 = прибрати з плану)
+function setGoalMonthPlan(j, amount, oldName) {
+  const ym = todayISO().slice(0, 7);
+  const items = copyPlan(ym);
+  const k = items.findIndex(p => isGoalItem(p) && goalItemName(p) === (oldName || j.name));
+  if (!(amount > 0)) { if (k < 0) return; items.splice(k, 1); }
+  else {
+    const it = { name: GOAL_MARK + j.name, amount: String(Math.round(amount * 100) / 100).replace('.', ',') + ' ' + curSym(j.cur), got: jarMonthIn(j), done: false };
+    if (k >= 0) items[k] = it; else items.push(it);
+  }
+  savePlan(ym, items, true);
 }
 function planCard(ym) {
-  const plan = planOf(ym).concat(goalRows(ym));
+  const gr = goalRows(ym);
+  const plan = planOf(ym).map((p, i) => isGoalItem(p) ? Object.assign({ goalRow: true }, gr.find(r => r.idx === i)) : Object.assign({ _i: i }, p));
   const mn = monthName(ym).split(' ')[0];
   if (!plan.length) return `<div class="card plan-card" data-ym="${ym}"><h2>План на ${esc(mn)}</h2>
     <p class="muted small">План ще не складено. Запишіть цілі на цей місяць і скільки грошей на кожну, а потім розподіляйте дохід між ними.</p>
@@ -435,9 +463,10 @@ function planCard(ym) {
         <div class="small muted">${target ? `Зібрано ${money(got)} з ${money(target)}` : ''}${target ? ' · ' : ''}виконано ${done} з ${plan.length}</div>
       </div>
     </div>
-    <ul class="list plan-list">${plan.map((p, i) => {
+    <ul class="list plan-list">${plan.map(p => {
+      const i = p._i;
       const t = planTarget(p), g = planGot(p), d = planDone(p), pp = d ? 100 : pctOf(g, t);
-      if (p.goal) return `<li class="goal-row ${d ? 'done' : ''}" data-goal="${esc(p.goal)}">
+      if (p.goalRow) return `<li class="goal-row ${d ? 'done' : ''}" data-goal="${esc(p.goal)}">
       <span class="check goal">${d ? '✓' : '🎯'}</span>
       <div class="pbody">
         <div class="ptop"><span class="pname">${esc(p.name)} <span class="small muted">· ціль</span></span><b>${pp}%</b></div>
@@ -468,6 +497,7 @@ function bindPlan() {
 }
 const planTimers = {};
 function savePlan(ym, items, now) {
+  if (ym === todayISO().slice(0, 7)) items.forEach(p => { if (isGoalItem(p)) { const j = M().jars.find(x => x.name === goalItemName(p)); if (j) p.got = jarMonthIn(j); } });
   items.forEach(p => { if (planTarget(p) > 0 && planGot(p) >= planTarget(p)) p.done = true; });
   const model = M();
   model.monthExtras[ym] = model.monthExtras[ym] || {};
@@ -519,8 +549,8 @@ function openPlanItem(ym, i) {
 function openDistribute(ym, amount) {
   const items = copyPlan(ym);
   const before = copyPlan(ym);
-  const rows = items.map((p, i) => ({ i, name: p.name, left: planTarget(p) - planGot(p), ok: !planDone(p) && planTarget(p) > 0 }))
-    .filter(r => r.ok).concat(goalRows(ym).filter(r => !r.done).map(r => ({ goal: r.goal, name: r.name, left: r.amount - r.got, cur: r.cur })));
+  const rows = items.map((p, i) => ({ i, name: p.name, left: planTarget(p) - planGot(p), ok: !isGoalItem(p) && !planDone(p) && planTarget(p) > 0 }))
+    .filter(r => r.ok).concat(goalRows(ym).filter(r => !r.done && r.goal).map(r => ({ goal: r.goal, name: r.name, left: r.amount - r.got, cur: r.cur })));
   if (!rows.length) return;
   openSheet(`
     <h3>Розподілити гроші</h3>
@@ -660,10 +690,12 @@ function renderJars() {
         ${g.target ? `<div class="plan-bar"><i style="width:${g.pct}%"></i></div>
           <div class="small muted" style="margin-top:4px">${g.reached ? 'Ціль досягнута! 🏆' : `${g.pct}% з ${money(g.target, j.cur)} · ще ${money(g.left, j.cur)}`}${j.deadline ? ` · термін: ${esc(monthName(j.deadline).toLowerCase())}` : ''}</div>` : ''}
         <div class="jar-month">
-          ${g.perMonth && !g.reached ? `<div class="row small"><span>Цього місяця: <b>${money(Math.max(0, g.saved), j.cur)}</b> з ${money(g.perMonth, j.cur)}</span><b>${g.monthPct}%</b></div>
+          ${g.perMonth && !g.reached ? `<div class="row small"><span>Цього місяця відкладено: <b>${money(g.put, j.cur)}</b> з ${money(g.perMonth, j.cur)}</span><b>${g.monthPct}%</b></div>
             <div class="plan-bar thin"><i style="width:${g.monthPct}%"></i></div>
-            <div class="small muted">Щоб встигнути, відкладайте по ${money(g.perMonth, j.cur)} на місяць${g.monthsLeft > 1 ? ` (${g.monthsLeft} міс.)` : ''}</div>`
-          : `<div class="small muted">Цього місяця: ${g.saved < 0 ? '−' : '+'}${money(Math.abs(g.saved), j.cur)}</div>`}
+            <button class="link-btn small" data-plan-goal="${esc(j.id)}">Змінити суму на цей місяць</button>`
+          : `<div class="small muted">Цього місяця: ${g.saved < 0 ? '−' : '+'}${money(Math.abs(g.saved), j.cur)}</div>
+            ${!g.reached ? `<button class="link-btn small" data-plan-goal="${esc(j.id)}">+ Запланувати суму на цей місяць</button>` : ''}`}
+          ${g.target && !g.reached && j.deadline ? `<div class="small muted">До терміну: ${g.monthsLeft} міс.</div>` : ''}
         </div>
         ${last.length ? `<ul class="list small">${last.map(e => `<li><span class="muted">${dayLabel(e.date)}</span><b class="${e.amount < 0 ? 'exp' : 'inc'}">${e.amount < 0 ? '−' : '+'}${money(Math.abs(e.amount), j.cur)}</b></li>`).join('')}</ul>` : ''}
         <div class="pair"><button class="btn" data-put="${esc(j.id)}">Відкласти</button><button class="btn ghost" data-take="${esc(j.id)}">Забрати</button></div>
@@ -673,6 +705,7 @@ function renderJars() {
   view.querySelectorAll('[data-put]').forEach(b => b.onclick = () => openJarMove(b.dataset.put, 1));
   view.querySelectorAll('[data-take]').forEach(b => b.onclick = () => openJarMove(b.dataset.take, -1));
   view.querySelectorAll('[data-edit]').forEach(b => b.onclick = () => openGoal(b.dataset.edit));
+  view.querySelectorAll('[data-plan-goal]').forEach(b => b.onclick = () => openGoalPlan(b.dataset.planGoal));
   $('#addJar').onclick = () => openGoal(null);
 }
 
@@ -865,10 +898,10 @@ function openJarMove(id, dir, amount) {
 function jarPut(moves, after) {
   const before = moves.map(m => goalInfo(m.jar));
   const cheers = moves.map((m, i) => {
-    const b = before[i], g = { ...b, total: b.total + m.amount, saved: b.saved + m.amount };
+    const b = before[i], g = { ...b, total: b.total + m.amount, put: b.put + m.amount };
     if (m.amount <= 0) return null;
     if (b.target && !b.reached && g.total >= b.target) return { all: true, emoji: '🏆', title: 'Ціль досягнута!', text: `«${esc(m.jar.name)}»: зібрано всю суму ${money(b.target, m.jar.cur)}. Неймовірно!` };
-    if (b.perMonth && !b.monthDone && g.saved >= b.perMonth) return { all: false, title: 'Вітаю!', text: `План цього місяця для «${esc(m.jar.name)}» виконано. ${CHEERS[Math.floor(Math.random() * CHEERS.length)]}` };
+    if (b.perMonth && !b.monthDone && g.put >= b.perMonth) return { all: false, title: 'Вітаю!', text: `План цього місяця для «${esc(m.jar.name)}» виконано. ${CHEERS[Math.floor(Math.random() * CHEERS.length)]}` };
     return null;
   }).filter(Boolean);
   if (sheetMode()) {
@@ -884,6 +917,23 @@ function jarPut(moves, after) {
   return cheers.length > 0;
 }
 
+// скільки відкласти в скарбничку саме цього місяця: вирішуєте самі
+function openGoalPlan(id) {
+  const j = M().jars.find(x => x.id === id); if (!j) return;
+  const g = goalInfo(j);
+  openSheet(`
+    <h3>«${esc(j.name)}» цього місяця</h3>
+    ${g.target ? `<p class="muted small">Зібрано ${money(g.total, j.cur)} з ${money(g.target, j.cur)}${j.deadline ? `, до терміну ${g.monthsLeft} міс.` : ''}. Вже відкладено цього місяця: ${money(g.put, j.cur)}.</p>` : ''}
+    <div class="field"><label>Скільки хочу відкласти цього місяця, ${esc(curSym(j.cur))}</label><input id="gpAmt" inputmode="decimal" value="${g.perMonth || ''}" placeholder="0 — не планую"></div>
+    <button class="btn" id="gpSave">Зберегти</button>
+    ${g.perMonth ? '<button class="btn ghost" id="gpDel">Цього місяця не відкладаю</button>' : ''}
+  `, () => {
+    setTimeout(() => $('#gpAmt', sheet).focus(), 50);
+    $('#gpSave', sheet).onclick = () => { const v = numVal('#gpAmt') || 0; sheet.close(); setGoalMonthPlan(j, v); };
+    const d = $('#gpDel', sheet); if (d) d.onclick = () => { sheet.close(); setGoalMonthPlan(j, 0); };
+  });
+}
+
 function openGoal(id) {
   const j = id ? M().jars.find(x => x.id === id) : null;
   const g = j ? goalInfo(j) : { total: 0, saved: 0 };
@@ -895,32 +945,34 @@ function openGoal(id) {
       <div class="field"><label>Є всього зараз</label><input id="gTotal" inputmode="decimal" value="${g.total || ''}" placeholder="0"></div>
       <div class="field"><label>З них цього місяця</label><input id="gMonth" inputmode="decimal" value="${g.saved || ''}" placeholder="0"></div>
     </div>
-    <p class="muted small">Ціль і дата не обовʼязкові. Якщо їх вказати, я порахую, скільки відкладати щомісяця, і додам це в план місяця.</p>
+    <p class="muted small">Ціль і термін не обовʼязкові. Вони потрібні, щоб бачити прогрес до мети.</p>
     <div class="pair">
       <div class="field"><label>Ціль (сума)</label><input id="gTarget" inputmode="decimal" value="${j && j.target ? j.target : ''}" placeholder="наприклад, 8000"></div>
       <div class="field"><label>До якого місяця</label><input id="gDeadline" type="month" value="${j && j.deadline ? j.deadline : ''}" min="${todayISO().slice(0, 7)}"></div>
     </div>
-    <div id="gHint" class="goal-hint"></div>
+    <div class="field"><label>Скільки планую відкласти цього місяця (не обовʼязково)</label><input id="gPlan" inputmode="decimal" value="${j && g.perMonth ? g.perMonth : ''}" placeholder="0 — не планую"></div>
+    <p class="muted small">Ця сума зʼявиться в плані місяця з позначкою 🎯. Кожного місяця ви вирішуєте самі, скільки відкласти.</p>
     <button class="btn" id="gSave">Зберегти</button>
     ${j ? '<button class="btn danger" id="gDel">Видалити</button>' : ''}
   `, () => {
     let gcur = (j && j.cur) || mainCur();
-    sheet.querySelectorAll('[data-cur]').forEach(b => b.onclick = () => { gcur = b.dataset.cur; sheet.querySelectorAll('[data-cur]').forEach(x => x.classList.toggle('on', x === b)); hint(); });
-    const hint = () => {
-      const t = numVal('#gTarget') || 0, tot = numVal('#gTotal') || 0, mon = numVal('#gMonth') || 0, dl = $('#gDeadline', sheet).value;
-      const info = goalInfo({ entries: [{ date: '2000-01-01', amount: tot }], monthSaved: mon, target: t, deadline: dl });
-      $('#gHint', sheet).innerHTML = info.perMonth ? `Треба відкладати по <b>${money(info.perMonth, gcur)}</b> на місяць (${info.monthsLeft} міс.)` : (t && !dl ? 'Вкажіть місяць, і я порахую суму на кожен місяць.' : '');
-    };
-    sheet.querySelectorAll('input').forEach(el => el.oninput = hint); hint();
+    sheet.querySelectorAll('[data-cur]').forEach(b => b.onclick = () => { gcur = b.dataset.cur; sheet.querySelectorAll('[data-cur]').forEach(x => x.classList.toggle('on', x === b)); });
     if (!j) setTimeout(() => $('#gName', sheet).focus(), 50);
     $('#gSave', sheet).onclick = () => {
       const name = $('#gName', sheet).value.trim();
       if (!name) { $('#gName', sheet).focus(); return; }
       if (M().jars.some(x => x !== j && x.name === name)) { alert('Скарбничка з такою назвою вже є.'); return; }
       const total = numVal('#gTotal') || 0, month = numVal('#gMonth') || 0, target = numVal('#gTarget') || 0, deadline = $('#gDeadline', sheet).value || '';
+      const planned = numVal('#gPlan') || 0, oldPlanned = j ? goalInfo(j).perMonth : 0, oldName = j ? j.name : '';
       sheet.close();
       const cur = gcur === mainCur() && !(j && j.cur) ? '' : gcur;
-      if (sheetMode()) return sheetRun('goal', { name, oldName: j ? j.name : '', total, month, target, deadline, cur });
+      // план на місяць міняємо, лише якщо змінилась сума, назва або валюта
+      const planStep = () => {
+        if (planned === oldPlanned && name === oldName && !(planned && j && (j.cur || '') !== cur)) return;
+        const jj = M().jars.find(x => x.name === name);
+        if (jj) setGoalMonthPlan(jj, planned, oldName);
+      };
+      if (sheetMode()) return sheetRun('goal', { name, oldName, total, month, target, deadline, cur }).then(ok => ok && planStep());
       const ym = todayISO().slice(0, 7);
       const jj = j || (state.jars.push({ id: uid(), name, entries: [] }), state.jars[state.jars.length - 1]);
       Object.assign(jj, { name, target, deadline, goal: '', cur });
@@ -928,11 +980,12 @@ function openGoal(id) {
       const gi = goalInfo(jj), dStart = (total - month) - (gi.total - gi.saved), dMonth = month - gi.saved;
       if (Math.abs(dStart) > 0.001) jj.entries.push({ date: shiftMonth(ym, -1) + '-01', amount: dStart });
       if (Math.abs(dMonth) > 0.001) jj.entries.push({ date: todayISO(), amount: dMonth });
-      save(); render();
+      save(); render(); planStep();
     };
     const d = $('#gDel', sheet); if (d) d.onclick = () => {
       if (!confirm('Видалити «' + j.name + '»? Записи в минулих місяцях таблиці залишаться.')) return;
       sheet.close();
+      setGoalMonthPlan(j, 0);
       if (sheetMode()) return sheetRun('goalDel', { name: j.name });
       state.jars = state.jars.filter(x => x !== j); save(); render();
     };
