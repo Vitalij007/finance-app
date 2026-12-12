@@ -438,8 +438,8 @@ function bindTxRows() {
 }
 
 // скільки ще можна витратити до кінця місяця
-// Вільні гроші = дохід − відкладене на цілі − сталі витрати − те, що витрачено понад сталі.
-// Сталі витрати вважаються частиною місячних витрат: поки витрачено менше за них, вільні гроші не зменшуються.
+// Бюджет витрат на місяць = сума сталих витрат (квартира, їжа, звʼязок…). Можна витратити = бюджет − усі витрати за місяць.
+// Окремо: скільки лишиться з доходу, якщо вкластися в бюджет і відкласти на цілі.
 function spendInfo(ym) {
   const { inc, exp } = totals(monthTx(ym));
   const fixed = fixedFor(ym).reduce((s, f) => s + (f.amount || 0), 0);
@@ -447,13 +447,14 @@ function spendInfo(ym) {
   const goals = cur ? M().jars.map(j => { const g = goalInfo(j); return { name: j.name, cur: j.cur, plan: g.perMonth, put: g.put }; }).filter(g => g.plan > 0 || g.put > 0) : [];
   const goalsSum = goals.reduce((s, g) => s + toMain(Math.max(g.plan, g.put), g.cur), 0);
   const extra = Math.max(0, exp - fixed);
-  const budget = inc - goalsSum - fixed;
-  const left = budget - extra;
+  const budget = fixed;
+  const left = fixed - exp;
+  const surplus = inc - fixed - goalsSum;
   const [y, m] = ym.split('-').map(Number);
   const daysInMonth = new Date(y, m, 0).getDate();
   const daysLeft = cur ? daysInMonth - Number(todayISO().slice(8, 10)) + 1 : 0;
-  return { inc, exp, fixed, goals, goalsSum, extra, budget, left, daysLeft, perDay: daysLeft ? left / daysLeft : 0,
-    usedPct: budget > 0 ? Math.min(100, Math.max(0, Math.round(extra / budget * 100))) : 100 };
+  return { inc, exp, fixed, goals, goalsSum, extra, budget, left, surplus, daysLeft, perDay: daysLeft ? left / daysLeft : 0,
+    usedPct: budget > 0 ? Math.min(100, Math.max(0, Math.round(exp / budget * 100))) : 100 };
 }
 
 // сталі витрати місяця: з аркуша цього місяця в таблиці, інакше поточний список
@@ -487,10 +488,10 @@ function spendCard(ym) {
   const s = spendInfo(ym);
   const mn = monthName(ym).split(' ')[0];
   const mnGen = new Date(...ym.split('-').map((v, i) => i ? Number(v) - 1 : Number(v)), 1).toLocaleString('uk-UA', { month: 'long', day: 'numeric' }).replace(/^\d+\s*/, '');
-  if (!s.inc) return `<div class="card spend-card">
+  if (!s.fixed) return `<div class="card spend-card">
     <h2>Можна витратити до кінця ${esc(mnGen)}</h2>
     <div class="big">—</div>
-    <p class="muted small" style="margin:6px 0 0">Внесіть дохід за ${esc(mn)}, і тут зʼявиться, скільки ще можна витратити і скільки це на день.</p>
+    <p class="muted small" style="margin:6px 0 0">Запишіть сталі витрати на місяць (вкладка «Місяць» → «Обовʼязкові»), і тут зʼявиться, скільки з них ще лишилось і скільки це на день.</p>
   </div>`;
   const over = s.left < 0;
   return `<div class="card spend-card" id="spendCard">
@@ -498,7 +499,7 @@ function spendCard(ym) {
     <div class="big ${over ? 'exp' : ''}">${money(Math.abs(s.left))}</div>
     <div class="plan-bar spend-bar"><i style="width:${s.usedPct}%"></i></div>
     <div class="spend-foot">
-      <span class="muted small">${over ? 'Витрати вже більші за вільні гроші цього місяця' : `≈ ${money(Math.floor(s.perDay))} на день · ще ${s.daysLeft} ${daysWord(s.daysLeft)}`}</span>
+      <span class="muted small">${over ? `Витрачено ${money(s.exp)} з ${money(s.fixed)}` : `≈ ${money(Math.floor(s.perDay))} на день · ще ${s.daysLeft} ${daysWord(s.daysLeft)}`}</span>
       <button class="spend-more" id="spendMore">Розшифровка</button>
     </div>
   </div>`;
@@ -511,13 +512,18 @@ function openSpendInfo(ym) {
   openSheet(`
     <h3>Звідки ця сума</h3>
     <ul class="list">
-      ${line('Дохід цього місяця', '+' + money(s.inc), 'inc')}
-      ${line('Сталі витрати', '−' + money(s.fixed), '', 'квартира, звʼязок та інше зі списку «Сталі»')}
-      ${s.goals.map(g => line('🎯 ' + esc(g.name), '−' + money(Math.max(g.plan, g.put), g.cur), '', g.put >= g.plan ? 'відкладено цього місяця' : `заплановано, відкладено ${money(g.put, g.cur)}`)).join('')}
-      ${line('Витрачено понад сталі витрати', '−' + money(s.extra), '', `усього витрат за місяць ${money(s.exp)}`)}
+      ${line('Бюджет на місяць', money(s.fixed), '', 'сума сталих витрат: квартира, їжа, звʼязок та інше')}
+      ${line('Витрачено за місяць', '−' + money(s.exp), 'exp')}
       <li class="spend-total"><b>${s.left < 0 ? 'Перевищено' : 'Можна витратити'}</b><b class="${s.left < 0 ? 'exp' : 'inc'}">${money(Math.abs(s.left))}</b></li>
     </ul>
-    <p class="muted small">Поки витрати за місяць менші за суму сталих витрат, вважається, що це гроші на сталі витрати, і вільна сума не зменшується.</p>
+    ${s.inc ? `<h3 style="margin-top:18px">Що лишиться з доходу</h3>
+    <ul class="list">
+      ${line('Дохід цього місяця', '+' + money(s.inc), 'inc')}
+      ${line('Бюджет на місяць', '−' + money(s.fixed))}
+      ${s.goals.map(g => line('🎯 ' + esc(g.name), '−' + money(Math.max(g.plan, g.put), g.cur), '', g.put >= g.plan ? 'відкладено цього місяця' : `заплановано, відкладено ${money(g.put, g.cur)}`)).join('')}
+      <li class="spend-total"><b>Залишок</b><b class="${s.surplus < 0 ? 'exp' : 'inc'}">${s.surplus < 0 ? '−' : ''}${money(Math.abs(s.surplus))}</b></li>
+    </ul>
+    <p class="muted small">Стільки грошей лишиться понад бюджет і цілі, якщо витрати не перевищать бюджет.</p>` : ''}
     <button class="btn ghost" id="siClose">Зрозуміло</button>
   `, () => { $('#siClose', sheet).onclick = () => sheet.close(); });
 }
@@ -570,8 +576,7 @@ function renderMonth() {
   const days = Object.keys(byDay).sort().reverse();
   const extraList = (title, items) => items && items.length ? `<div class="card"><h2>${title}</h2><ul class="list">${
     items.map(i => `<li><span>${esc(i.name)}</span><b>${i.amount != null ? esc(typeof i.amount === 'number' ? money(i.amount) : i.amount) : ''}</b></li>`).join('')}</ul></div>` : '';
-  const free = Math.max(0, sp.left);
-  const parts = [['Обовʼязкові', sp.fixed, '#a78bfa'], ['Цілі', sp.goalsSum, '#22d3ee'], ['Витрачено понад сталі', sp.extra, '#f472b6'], ['Вільні', free, '#34d399']].filter(p => p[1] > 0);
+  const parts = [['Витрачено', Math.min(sp.exp, sp.fixed), '#f472b6'], ['Ще можна витратити', Math.max(0, sp.left), '#a78bfa'], ['Перевищено', sp.extra, '#ef4444'], ['Цілі', sp.goalsSum, '#22d3ee'], ['Залишок', Math.max(0, sp.surplus - sp.extra), '#34d399']].filter(p => p[1] > 0);
   const whole = Math.max(sp.inc, parts.reduce((s, p) => s + p[1], 0)) || 1;
   const goals = cur ? M().jars.map(j => ({ j, g: goalInfo(j) })).filter(x => !x.g.reached) : [];
   view.innerHTML = `
@@ -605,10 +610,11 @@ function renderMonth() {
     </div>` : ''}
     </div>
     <div class="m-col">
-    ${sp.inc ? `<div class="card">
-      <div class="row"><h2 style="margin:0">💸 Вільні гроші</h2><b>${money(Math.max(0, sp.budget))}</b></div>
+    ${sp.fixed ? `<div class="card">
+      <div class="row"><h2 style="margin:0">💸 Бюджет витрат</h2><b>${money(sp.fixed)}</b></div>
       <div class="plan-bar" style="margin:10px 0 6px"><i style="width:${sp.usedPct}%"></i></div>
-      <div class="row small"><span class="muted">Витрачено ${money(sp.extra)}</span><span>${sp.left < 0 ? `<b class="exp">перевищено на ${money(-sp.left)}</b>` : `лишилось <b>${money(sp.left)}</b>${cur ? ` · ≈ ${money(Math.floor(sp.perDay))}/день` : ''}`}</span></div>
+      <div class="row small"><span class="muted">Витрачено ${money(sp.exp)}</span><span>${sp.left < 0 ? `<b class="exp">перевищено на ${money(-sp.left)}</b>` : `лишилось <b>${money(sp.left)}</b>${cur ? ` · ≈ ${money(Math.floor(sp.perDay))}/день` : ''}`}</span></div>
+      ${sp.inc ? `<div class="row small" style="margin-top:6px"><span class="muted">Залишок з доходу після бюджету і цілей</span><b class="${sp.surplus < 0 ? 'exp' : 'inc'}">${sp.surplus < 0 ? '−' : ''}${money(Math.abs(sp.surplus))}</b></div>` : ''}
       <button class="link-btn small" id="mInfo">Як це рахується ›</button>
     </div>` : ''}
     <div class="card month-days"><h2>Записи по днях</h2>
