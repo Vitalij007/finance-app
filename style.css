@@ -87,7 +87,7 @@ main { padding: 0 16px 24px; max-width: 640px; margin: 0 auto; }
 }
 .tabs {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 6;
-  display: grid; grid-template-columns: repeat(5, 1fr);
+  display: grid; grid-template-columns: repeat(4, 1fr);
   background: var(--card); border-top: 1px solid var(--line);
   padding-bottom: env(safe-area-inset-bottom);
 }
@@ -451,3 +451,42 @@ html[data-skin="ocean"] main[data-tab="home"] > .card:first-child .plan-bar { ba
 html[data-skin="neon"] main[data-tab="home"] > .card:first-child .plan-bar i,
 html[data-skin="fresh"] main[data-tab="home"] > .card:first-child .plan-bar i,
 html[data-skin="ocean"] main[data-tab="home"] > .card:first-child .plan-bar i { background: #fff; }
+
+/* ---------- категорії, швидке додавання ---------- */
+.amt-in { width: 100%; border: 0; background: none; color: var(--text); font: inherit; font-size: 44px; font-weight: 800; text-align: center; padding: 4px 0 0; outline: none; }
+.amt-cur { text-align: center; margin: -4px 0 12px; }
+.chips { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 6px 0 12px; }
+.chip { border: 1px solid var(--line); border-radius: 14px; padding: 8px 2px; background: var(--bg); color: var(--muted); font-size: 12px; display: grid; gap: 2px; justify-items: center; }
+.chip span { font-size: 22px; }
+.chip.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--text); font-weight: 600; }
+.pills { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0 12px; }
+.pill { border: 0; border-radius: 99px; padding: 6px 12px; font-size: 13px; background: var(--line); color: var(--text); }
+.pill.fx { background: color-mix(in srgb, var(--accent) 18%, transparent); }
+.tx-row { gap: 12px; justify-content: flex-start; }
+.tx-row .tx-body { flex: 1; min-width: 0; }
+.cat-ico { width: 34px; height: 34px; border-radius: 11px; display: grid; place-items: center; font-size: 18px; flex: none; background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.tx-row.pending { opacity: .65; }
+.cat-line { gap: 12px; justify-content: flex-start; }
+/* ---------- бюджет місяця ---------- */
+.stack { display: flex; height: 14px; border-radius: 99px; overflow: hidden; margin: 12px 0 8px; background: color-mix(in srgb, var(--muted) 18%, transparent); }
+.stack i { display: block; height: 100%; }
+.leg { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 13px; color: var(--muted); }
+.leg b { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
+.paid-list li { gap: 10px; justify-content: flex-start; cursor: pointer; }
+.paid-list .pname { flex: 1; }
+.ck { width: 24px; height: 24px; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--muted) 60%, transparent); display: grid; place-items: center; font-size: 13px; font-weight: 800; color: #fff; flex: none; }
+.paid-list li.done .ck { background: var(--pos); border-color: var(--pos); }
+.paid-list li.done .pname, .paid-list li.done b { opacity: .55; text-decoration: line-through; }
+li.tap { cursor: pointer; }
+/* ---------- черга без інтернету ---------- */
+.sync-pill.wait { background: color-mix(in srgb, #facc15 22%, transparent); color: var(--text); cursor: pointer; }
+.toast { position: fixed; left: 16px; right: 16px; bottom: calc(160px + env(safe-area-inset-bottom)); z-index: 40; max-width: 520px; margin: 0 auto;
+  background: var(--card); color: var(--text); border: 1px solid color-mix(in srgb, #facc15 50%, transparent); border-radius: 16px; padding: 12px 14px; font-size: 14px; box-shadow: 0 10px 30px rgba(0,0,0,.35); animation: fadein .2s ease; }
+.toast.out { opacity: 0; transition: opacity .3s; }
+@media (min-width: 900px) {
+  main[data-tab="month"] { grid-template-columns: 1fr 1fr; }
+  main[data-tab="month"] > .m-col { display: grid; gap: 16px; align-content: start; }
+  main[data-tab="month"] > .m-col > .card { margin: 0; }
+  main[data-tab="stats"] .stats-cats .card { margin-bottom: 16px; }
+}
+.sync-pill.wait::before { display: none; }
