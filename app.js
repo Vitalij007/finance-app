@@ -22,6 +22,7 @@ let authMsg = '';
 let state = null;
 let tab = 'home';
 let monthCursor = todayISO().slice(0, 7);
+let statCursor = todayISO().slice(0, 7);
 
 /* ---------- дані ---------- */
 function emptyState() {
@@ -49,8 +50,8 @@ function buildSheetModel(data) {
   const cleanNote = n => (n || '').split('\n').map(x => x.replace(/\s*\([\d.,]+\)\s*$/, '').trim()).filter(Boolean).join(', ');
   for (const m of data.months) {
     for (const d of m.days) {
-      if (d.inc) tx.push({ id: 's|' + m.month + '|' + d.row + '|income', row: d.row, date: d.date, type: 'income', amount: d.inc, note: cleanNote(d.incNote), sheet: true });
-      if (d.exp) tx.push({ id: 's|' + m.month + '|' + d.row + '|expense', row: d.row, date: d.date, type: 'expense', amount: d.exp, note: cleanNote(d.expNote), sheet: true });
+      if (d.inc) tx.push({ id: 's|' + m.month + '|' + d.row + '|income', row: d.row, date: d.date, type: 'income', amount: d.inc, note: cleanNote(d.incNote), items: noteItems(d.incNote, d.inc), sheet: true });
+      if (d.exp) tx.push({ id: 's|' + m.month + '|' + d.row + '|expense', row: d.row, date: d.date, type: 'expense', amount: d.exp, note: cleanNote(d.expNote), items: noteItems(d.expNote, d.exp), sheet: true });
       if (typeof d.bal === 'number' && d.date <= today && d.date >= balDate) { balance = d.bal; balDate = d.date; }
     }
     const e = {};
@@ -80,6 +81,7 @@ function buildSheetModel(data) {
 
 function loadSheetCache() {
   try { const c = JSON.parse(localStorage.getItem(CACHE_KEY)); if (c && c.url === state.sheet.url) sheetModel = buildSheetModel(c.data); } catch (e) {}
+  applyPending();
 }
 async function sheetCall(action, payload) {
   const ctl = new AbortController();
@@ -92,31 +94,92 @@ async function sheetCall(action, payload) {
     body: JSON.stringify(Object.assign({ token: state.sheet.token, action }, payload || {}))
     });
   } catch (e) {
-    throw new Error(e.name === 'AbortError' ? 'Таблиця не відповідає.' : 'Немає звʼязку з помічником таблиці. Перевірте адресу і доступ «Усі».');
+    const err = new Error(e.name === 'AbortError' ? 'Таблиця не відповідає.' : 'Немає звʼязку з помічником таблиці. Перевірте адресу і доступ «Усі».');
+    err.net = true; throw err;
   } finally { clearTimeout(timer); }
   let j;
   try { j = await r.json(); } catch (e) { throw new Error('Помічник відповів не так, як треба. Перевірте, що адреса закінчується на /exec і доступ «Усі».'); }
   if (!j.ok) throw new Error(j.error === 'token' ? 'Неправильний секретний код помічника.' : j.error);
   sheetModel = buildSheetModel(j.data);
+  applyPending();
   try { localStorage.setItem(CACHE_KEY, JSON.stringify({ url: state.sheet.url, data: j.data })); } catch (e) {}
   return j;
 }
 async function sheetRun(action, payload, busy) {
+  // без інтернету новий запис чи внесок у скарбничку зберігається на телефоні і відправляється пізніше
+  const queueable = action === 'add' || action === 'jar';
+  if (queueable && navigator.onLine === false) { enqueue(action, payload); return true; }
   sheetStatus = busy || 'saving'; sheetError = ''; renderStatus();
-  try { await sheetCall(action, payload); sheetStatus = ''; }
-  catch (e) { sheetStatus = 'error'; sheetError = e.message || 'Немає звʼязку з таблицею.'; }
+  try { await sheetCall(action, payload); sheetStatus = ''; flushQueue(); }
+  catch (e) {
+    if (queueable && e.net) { sheetStatus = ''; enqueue(action, payload); return true; }
+    sheetStatus = 'error'; sheetError = e.message || 'Немає звʼязку з таблицею.';
+  }
   render(); renderStatus();
   return sheetStatus !== 'error';
 }
-function refreshSheet() { if (sheetMode()) sheetRun('read', null, 'loading'); }
+function refreshSheet() { if (!sheetMode()) return; if (queue.length) flushQueue(true); else sheetRun('read', null, 'loading'); }
+
+/* ---------- черга записів без інтернету ---------- */
+const QUEUE_KEY = 'moi-finansy-queue';
+let queue = [];
+try { queue = JSON.parse(localStorage.getItem(QUEUE_KEY)) || []; } catch (e) { queue = []; }
+let flushing = false;
+const saveQueue = () => { try { localStorage.setItem(QUEUE_KEY, JSON.stringify(queue)); } catch (e) {} };
+function enqueue(action, payload) {
+  queue.push({ id: uid(), action, payload, at: Date.now() });
+  saveQueue(); applyPending(); render(); renderStatus();
+  toast('Збережено на телефоні. Відправлю в таблицю, щойно зʼявиться інтернет.');
+}
+// показати записи з черги так, ніби вони вже в таблиці
+function applyPending() {
+  if (!sheetModel) return;
+  sheetModel.transactions = sheetModel.transactions.filter(t => !t.pending);
+  sheetModel.jars.forEach(j => { j.entries = j.entries.filter(e => !e.pending); });
+  sheetModel.pendingBal = 0;
+  queue.forEach(q => {
+    const p = q.payload;
+    if (q.action === 'add') {
+      sheetModel.transactions.push({ id: 'q|' + q.id, date: p.date, type: p.type, amount: p.amount, note: p.note, items: noteItems(p.note + ' (' + p.amount + ')', p.amount), pending: true, createdAt: q.at });
+      sheetModel.pendingBal += (p.type === 'income' ? 1 : -1) * p.amount;
+    } else if (q.action === 'jar') {
+      const j = sheetModel.jars.find(x => x.name === p.jar);
+      if (j) { j.entries.push({ date: p.date, amount: p.amount, pending: true }); if (j.monthSaved !== undefined && p.date.startsWith(todayISO().slice(0, 7))) j.monthSaved += p.amount; }
+    }
+  });
+}
+async function flushQueue(thenRead) {
+  if (flushing || !sheetMode()) return;
+  if (!queue.length) { if (thenRead) sheetRun('read', null, 'loading'); return; }
+  flushing = true; sheetStatus = 'saving'; renderStatus();
+  try {
+    while (queue.length) {
+      const q = queue[0];
+      await sheetCall(q.action, q.payload);
+      queue.shift(); saveQueue();
+    }
+    sheetStatus = '';
+  } catch (e) { sheetStatus = e.net ? '' : 'error'; sheetError = e.message; }
+  flushing = false; applyPending(); render(); renderStatus();
+}
+window.addEventListener('online', () => flushQueue(true));
+setInterval(() => { if (queue.length && navigator.onLine !== false) flushQueue(); }, 30000);
+function toast(text) {
+  document.querySelectorAll('.toast').forEach(x => x.remove());
+  const el = document.createElement('div'); el.className = 'toast'; el.textContent = text;
+  document.body.appendChild(el);
+  setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 300); }, 3200);
+}
 function renderStatus() {
   let el = $('#sheetStatus');
   if (!el) { el = document.createElement('div'); el.id = 'sheetStatus'; el.className = 'sync-pill'; $('.top').insertBefore(el, $('#settingsBtn')); }
-  const txt = { loading: 'Синхронізація', saving: 'Зберігаю', error: 'Помилка звʼязку' }[sheetStatus] || '';
+  const wait = queue.length && sheetStatus !== 'saving' ? `📴 ${queue.length} ${queue.length === 1 ? 'запис чекає' : queue.length < 5 ? 'записи чекають' : 'записів чекають'}` : '';
+  const txt = { loading: 'Синхронізація', saving: 'Зберігаю', error: 'Помилка звʼязку' }[sheetStatus] || wait;
   el.textContent = txt; el.style.display = txt ? '' : 'none';
+  el.classList.toggle('wait', !!wait && !sheetStatus);
   el.title = sheetStatus === 'error' ? sheetError + ' Натисніть, щоб спробувати ще раз.' : 'Дані звіряються з вашою Google Таблицею';
   el.classList.toggle('err', sheetStatus === 'error');
-  el.onclick = sheetStatus === 'error' ? refreshSheet : null;
+  el.onclick = sheetStatus === 'error' || wait ? () => (queue.length ? flushQueue(true) : refreshSheet()) : null;
 }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshSheet(); });
 
@@ -197,7 +260,7 @@ const toMain = (n, c) => (!c || c === mainCur()) ? n : n * (rates[c] || 1) / (ra
 const signed = t => (t.type === 'income' ? 1 : -1) * t.amount;
 
 function balance() {
-  if (sheetMode() && sheetModel) return sheetModel.balance;
+  if (sheetMode() && sheetModel) return sheetModel.balance + (sheetModel.pendingBal || 0);
   const a = state.balanceAnchor;
   return a.amount + state.transactions.filter(t => (t.createdAt || 0) > a.at).reduce((s, t) => s + signed(t), 0);
 }
@@ -255,6 +318,40 @@ function goalInfo(j) {
     monthPct: perMonth ? Math.min(100, Math.round(put / perMonth * 100)) : 0,
     reached: target > 0 && total >= target, monthDone: perMonth > 0 && put >= perMonth };
 }
+
+/* ---------- категорії ---------- */
+// Категорія зберігається як значок на початку примітки («🛒 Біедронка»), тому працює і з Google Таблицею.
+const CATS = [['food', '🛒', 'Їжа'], ['transport', '🚌', 'Транспорт'], ['cafe', '☕', 'Кафе'], ['home', '🏠', 'Дім і рахунки'],
+  ['health', '💊', 'Здоровʼя'], ['fun', '🎉', 'Розваги'], ['clothes', '👕', 'Одяг'], ['other', '📦', 'Інше']];
+const INC_CATS = [['salary', '💼', 'Зарплата'], ['gift', '🎁', 'Подарунок'], ['otherin', '💰', 'Інший дохід']];
+const ALL_CATS = CATS.concat(INC_CATS);
+const catById = id => ALL_CATS.find(c => c[0] === id);
+const catOfText = txt => { const t = String(txt || '').trim(); const c = ALL_CATS.find(c => t.startsWith(c[1])); return c ? c[0] : ''; };
+const stripCat = txt => { const t = String(txt || '').trim(); const c = ALL_CATS.find(c => t.startsWith(c[1])); return c ? t.slice(c[1].length).trim() : t; };
+const normName = t => stripCat(t).toLowerCase().replace(/ʼ|'|’/g, '').trim();
+// рядки примітки з таблиці («Біедронка (86)») перетворюємо на окремі покупки з сумою і категорією
+function noteItems(raw, total) {
+  const items = []; let rest = Number(total) || 0; const names = [];
+  String(raw || '').split('\n').map(x => x.trim()).filter(Boolean).forEach(line => {
+    const m = line.match(/^(.*?)\s*\(([\d\s.,]+)\)\s*$/);
+    if (m) { const a = Number(m[2].replace(/\s/g, '').replace(',', '.')) || 0; items.push({ cat: catOfText(m[1]), name: stripCat(m[1]), amount: a }); rest -= a; }
+    else names.push(stripCat(line));
+  });
+  if (rest > 0.5) items.push({ cat: catOfText(raw), name: names.join(', '), amount: rest });
+  return items;
+}
+// з чого складається запис: для таблиці це покупки за день, для застосунку один запис
+function txItems(t) {
+  if (t.items && t.items.length) return t.items;
+  return [{ cat: t.cat || catOfText(t.note), name: stripCat(t.note), amount: t.amount }];
+}
+// категорія покупки: значок, або сталі витрати за назвою
+function itemCat(it, type) {
+  if (it.cat) return it.cat;
+  if (type === 'expense' && it.name && fixedNames().some(n => normName(it.name).includes(n))) return 'home';
+  return type === 'income' ? 'otherin' : 'other';
+}
+const fixedNames = () => M().fixed.map(f => normName(f.name)).filter(Boolean);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 /* ---------- екрани ---------- */
@@ -270,11 +367,11 @@ function render() {
   if (auth !== 'in') return renderAuth();
   if (!state) return renderWelcome();
   view.dataset.tab = tab;
-  const y = window.scrollY, same = lastView === tab + '|' + monthCursor;
+  const y = window.scrollY, same = lastView === tab + '|' + monthCursor + '|' + statCursor;
   ({ home: renderHome, month: renderMonth, fixed: renderFixed, jars: renderJars, stats: renderStats })[tab]();
   // оновлення того самого екрана не підкидає сторінку вгору
   window.scrollTo(0, same ? y : 0);
-  lastView = tab + '|' + monthCursor;
+  lastView = tab + '|' + monthCursor + '|' + statCursor;
 }
 
 const ua = navigator.userAgent;
@@ -326,9 +423,13 @@ function renderWelcome() {
 }
 
 function txRow(t) {
-  return `<li data-id="${esc(t.id)}">
-    <div><div>${t.note ? esc(t.note) : (t.type === 'income' ? 'Дохід' : 'Витрата')}</div>
-    <div class="note">${dayLabel(t.date)}</div></div>
+  const its = txItems(t);
+  const c = catById(itemCat(its[0], t.type));
+  const title = t.note ? esc(stripCat(t.note.split(', ').map(stripCat).join(', '))) : (t.type === 'income' ? 'Дохід' : 'Витрата');
+  return `<li data-id="${esc(t.id)}" class="tx-row ${t.pending ? 'pending' : ''}">
+    <span class="cat-ico">${c ? c[1] : (t.type === 'income' ? '💰' : '📦')}</span>
+    <div class="tx-body"><div>${title}</div>
+    <div class="note">${dayLabel(t.date)}${its.length > 1 ? ` · ${its.length} покупки` : ''}${t.pending ? ' · чекає інтернету ⏳' : ''}</div></div>
     <div class="${t.type === 'income' ? 'inc' : 'exp'}"><b>${t.type === 'income' ? '+' : '−'}${money(t.amount)}</b></div>
   </li>`;
 }
@@ -336,72 +437,207 @@ function bindTxRows() {
   view.querySelectorAll('li[data-id]').forEach(li => li.onclick = () => openTx(M().transactions.find(t => t.id === li.dataset.id)));
 }
 
+// скільки ще можна витратити до кінця місяця
+// Вільні гроші = дохід − відкладене на цілі − сталі витрати − те, що витрачено понад сталі.
+// Сталі витрати вважаються частиною місячних витрат: поки витрачено менше за них, вільні гроші не зменшуються.
+function spendInfo(ym) {
+  const { inc, exp } = totals(monthTx(ym));
+  const fixed = fixedFor(ym).reduce((s, f) => s + (f.amount || 0), 0);
+  const cur = ym === todayISO().slice(0, 7);
+  const goals = cur ? M().jars.map(j => { const g = goalInfo(j); return { name: j.name, cur: j.cur, plan: g.perMonth, put: g.put }; }).filter(g => g.plan > 0 || g.put > 0) : [];
+  const goalsSum = goals.reduce((s, g) => s + toMain(Math.max(g.plan, g.put), g.cur), 0);
+  const extra = Math.max(0, exp - fixed);
+  const budget = inc - goalsSum - fixed;
+  const left = budget - extra;
+  const [y, m] = ym.split('-').map(Number);
+  const daysInMonth = new Date(y, m, 0).getDate();
+  const daysLeft = cur ? daysInMonth - Number(todayISO().slice(8, 10)) + 1 : 0;
+  return { inc, exp, fixed, goals, goalsSum, extra, budget, left, daysLeft, perDay: daysLeft ? left / daysLeft : 0,
+    usedPct: budget > 0 ? Math.min(100, Math.max(0, Math.round(extra / budget * 100))) : 100 };
+}
+
+// сталі витрати місяця: з аркуша цього місяця в таблиці, інакше поточний список
+function fixedFor(ym) {
+  const ex = (M().monthExtras[ym] || {}).fixed;
+  const list = ex && ex.length ? ex : M().fixed;
+  return list.map(f => ({ name: f.name, amount: typeof f.amount === 'number' ? f.amount : planNum(f.amount) }));
+}
+// які обовʼязкові платежі вже оплачено: сама знаходить витрату з такою назвою, або ви ставите галочку
+function paidInfo(ym) {
+  const names = monthTx(ym).filter(t => t.type === 'expense').flatMap(t => txItems(t).map(it => normName(it.name)));
+  const manual = (state.paid || {})[ym] || {};
+  const list = fixedFor(ym).map(f => {
+    const n = normName(f.name);
+    const auto = !!n && names.some(x => x && (x === n || x.includes(n)));
+    return Object.assign(f, { auto, paid: manual[f.name] !== undefined ? manual[f.name] : auto });
+  });
+  const unpaid = list.filter(f => !f.paid);
+  return { list, paidCount: list.length - unpaid.length, unpaidSum: unpaid.reduce((s, f) => s + f.amount, 0) };
+}
+function togglePaid(ym, name) {
+  const f = paidInfo(ym).list.find(x => x.name === name); if (!f) return;
+  state.paid = state.paid || {};
+  state.paid[ym] = state.paid[ym] || {};
+  if (!f.paid === f.auto) delete state.paid[ym][name]; else state.paid[ym][name] = !f.paid;
+  save(); render();
+  if (!f.paid) celebrate({ emoji: '✅', title: 'Оплачено', text: `«${esc(name)}» позначено оплаченим.` }, false);
+}
+
+function spendCard(ym) {
+  const s = spendInfo(ym);
+  const mn = monthName(ym).split(' ')[0];
+  const mnGen = new Date(...ym.split('-').map((v, i) => i ? Number(v) - 1 : Number(v)), 1).toLocaleString('uk-UA', { month: 'long', day: 'numeric' }).replace(/^\d+\s*/, '');
+  if (!s.inc) return `<div class="card spend-card">
+    <h2>Можна витратити до кінця ${esc(mnGen)}</h2>
+    <div class="big">—</div>
+    <p class="muted small" style="margin:6px 0 0">Внесіть дохід за ${esc(mn)}, і тут зʼявиться, скільки ще можна витратити і скільки це на день.</p>
+  </div>`;
+  const over = s.left < 0;
+  return `<div class="card spend-card" id="spendCard">
+    <h2>${over ? 'Перевищено бюджет на' : 'Можна витратити до кінця ' + esc(mnGen)}</h2>
+    <div class="big ${over ? 'exp' : ''}">${money(Math.abs(s.left))}</div>
+    <div class="plan-bar spend-bar"><i style="width:${s.usedPct}%"></i></div>
+    <div class="spend-foot">
+      <span class="muted small">${over ? 'Витрати вже більші за вільні гроші цього місяця' : `≈ ${money(Math.floor(s.perDay))} на день · ще ${s.daysLeft} ${daysWord(s.daysLeft)}`}</span>
+      <button class="spend-more" id="spendMore">Розшифровка</button>
+    </div>
+  </div>`;
+}
+const daysWord = n => (n % 10 === 1 && n % 100 !== 11) ? 'день' : (n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14)) ? 'дні' : 'днів';
+
+function openSpendInfo(ym) {
+  const s = spendInfo(ym);
+  const line = (label, v, cls, sub) => `<li><div><div>${label}</div>${sub ? `<div class="note">${sub}</div>` : ''}</div><b class="${cls || ''}">${v}</b></li>`;
+  openSheet(`
+    <h3>Звідки ця сума</h3>
+    <ul class="list">
+      ${line('Дохід цього місяця', '+' + money(s.inc), 'inc')}
+      ${line('Сталі витрати', '−' + money(s.fixed), '', 'квартира, звʼязок та інше зі списку «Сталі»')}
+      ${s.goals.map(g => line('🎯 ' + esc(g.name), '−' + money(Math.max(g.plan, g.put), g.cur), '', g.put >= g.plan ? 'відкладено цього місяця' : `заплановано, відкладено ${money(g.put, g.cur)}`)).join('')}
+      ${line('Витрачено понад сталі витрати', '−' + money(s.extra), '', `усього витрат за місяць ${money(s.exp)}`)}
+      <li class="spend-total"><b>${s.left < 0 ? 'Перевищено' : 'Можна витратити'}</b><b class="${s.left < 0 ? 'exp' : 'inc'}">${money(Math.abs(s.left))}</b></li>
+    </ul>
+    <p class="muted small">Поки витрати за місяць менші за суму сталих витрат, вважається, що це гроші на сталі витрати, і вільна сума не зменшується.</p>
+    <button class="btn ghost" id="siClose">Зрозуміло</button>
+  `, () => { $('#siClose', sheet).onclick = () => sheet.close(); });
+}
+
+function goalsCard() {
+  const list = M().jars.map(j => ({ j, g: goalInfo(j) })).filter(x => x.g.perMonth > 0 || x.g.target > 0);
+  if (!list.length) return '';
+  return `<div class="card"><div class="row"><h2 style="margin:0">Цілі цього місяця</h2><button class="link-btn" id="goJars">Усі ›</button></div>
+    <ul class="list">${list.map(({ j, g }) => {
+      const has = g.perMonth > 0;
+      const pct = has ? g.monthPct : g.pct;
+      return `<li class="goal-mini" data-jar="${esc(j.id)}"><div class="goal-mini-body">
+        <div class="row"><span>${g.target ? '🎯' : '🐷'} ${esc(j.name)}</span><b>${has ? `${nf.format(Math.round(g.put))} / ${money(g.perMonth, j.cur)}` : `${g.pct}% цілі`}</b></div>
+        <div class="plan-bar thin"><i style="width:${pct}%"></i></div></div></li>`;
+    }).join('')}</ul></div>`;
+}
+
 function renderHome() {
   $('#title').textContent = 'Мої фінанси';
   const ym = todayISO().slice(0, 7);
-  const { inc, exp } = totals(monthTx(ym));
-  const fixedSum = M().fixed.reduce((s, f) => s + (f.amount || 0), 0);
   const recent = [...M().transactions].sort((a, b) => b.date.localeCompare(a.date) || (b.createdAt || 0) - (a.createdAt || 0)).slice(0, 6);
   const jarsSum = M().jars.reduce((s, j) => s + toMain(jarTotal(j), j.cur), 0);
   view.innerHTML = `
-    <div class="card">
-      <h2>Зараз у вас</h2>
-      <div class="big ${balance() < 0 ? 'exp' : ''}">${money(balance())}</div>
-      ${jarsSum ? `<div class="muted small" style="margin-top:4px">і ще відкладено: ${money(jarsSum)}</div>` : ''}
-    </div>
+    ${spendCard(ym)}
     <div class="pair" style="margin-bottom:12px">
-      <div class="card"><div class="label">Дохід за ${monthName(ym).split(' ')[0]}</div><div class="val inc">+${money(inc)}</div></div>
-      <div class="card"><div class="label">Витрати за ${monthName(ym).split(' ')[0]}</div><div class="val exp">−${money(exp)}</div></div>
+      <div class="card"><div class="label">На рахунку</div><div class="val ${balance() < 0 ? 'exp' : ''}">${money(balance())}</div>${jarsSum ? `<div class="muted small">ще відкладено ${money(jarsSum)}</div>` : ''}</div>
+      ${(() => { const pi = paidInfo(ym); return pi.list.length ? `<div class="card tap" id="goFixed"><div class="label">Обовʼязкові</div><div class="val">${pi.paidCount} з ${pi.list.length}</div><div class="muted small">${pi.unpaidSum ? `лишилось оплатити ${money(pi.unpaidSum)}` : 'усе оплачено ✓'}</div></div>`
+        : `<div class="card tap" id="goFixed"><div class="label">Обовʼязкові</div><div class="val">—</div><div class="muted small">додайте сталі витрати ›</div></div>`; })()}
     </div>
-    ${fixedSum ? `<div class="card row"><div><div class="label">Сталі витрати щомісяця</div><div class="val">${money(fixedSum)}</div></div><button class="link-btn" id="goFixed">Деталі ›</button></div>` : ''}
-    ${planCard(ym)}
+    ${goalsCard()}
     <div class="card"><h2>Останні записи</h2>
       ${recent.length ? `<ul class="list">${recent.map(txRow).join('')}</ul>` : '<p class="muted">Ще немає записів. Натисніть «+», щоб додати.</p>'}
     </div>`;
-  const gf = $('#goFixed'); if (gf) gf.onclick = () => { tab = 'fixed'; render(); };
+  const on = (id, f) => { const el = $(id); if (el) el.onclick = f; };
+  on('#goFixed', () => { tab = 'month'; monthCursor = ym; render(); });
+  on('#goJars', () => { tab = 'jars'; render(); });
+  on('#spendMore', () => openSpendInfo(ym));
+  view.querySelectorAll('li[data-jar]').forEach(li => li.onclick = () => openJarMove(li.dataset.jar, 1));
   bindTxRows();
-  bindPlan();
 }
 
 function renderMonth() {
   $('#title').textContent = 'Місяць';
-  const ym = monthCursor;
+  const ym = monthCursor, cur = ym === todayISO().slice(0, 7);
   const list = monthTx(ym).sort((a, b) => b.date.localeCompare(a.date) || (b.createdAt || 0) - (a.createdAt || 0));
-  const { inc, exp } = totals(list);
+  const sp = spendInfo(ym), pi = paidInfo(ym);
   const ex = M().monthExtras[ym] || {};
   const byDay = {};
   list.forEach(t => (byDay[t.date] = byDay[t.date] || []).push(t));
   const days = Object.keys(byDay).sort().reverse();
   const extraList = (title, items) => items && items.length ? `<div class="card"><h2>${title}</h2><ul class="list">${
     items.map(i => `<li><span>${esc(i.name)}</span><b>${i.amount != null ? esc(typeof i.amount === 'number' ? money(i.amount) : i.amount) : ''}</b></li>`).join('')}</ul></div>` : '';
+  const free = Math.max(0, sp.left);
+  const parts = [['Обовʼязкові', sp.fixed, '#a78bfa'], ['Цілі', sp.goalsSum, '#22d3ee'], ['Витрачено понад сталі', sp.extra, '#f472b6'], ['Вільні', free, '#34d399']].filter(p => p[1] > 0);
+  const whole = Math.max(sp.inc, parts.reduce((s, p) => s + p[1], 0)) || 1;
+  const goals = cur ? M().jars.map(j => ({ j, g: goalInfo(j) })).filter(x => !x.g.reached) : [];
   view.innerHTML = `
     <div class="month-nav">
       <button id="prevM" aria-label="Попередній місяць">‹</button>
       <div class="name">${monthName(ym)}</div>
       <button id="nextM" aria-label="Наступний місяць">›</button>
     </div>
-    <div class="pair" style="margin-bottom:12px">
-      <div class="card"><div class="label">Дохід</div><div class="val inc">+${money(inc)}</div></div>
-      <div class="card"><div class="label">Витрати</div><div class="val exp">−${money(exp)}</div></div>
+    <div class="m-col">
+    <div class="card budget-card">
+      <div class="row"><h2 style="margin:0">Дохід за ${esc(monthName(ym).split(' ')[0])}</h2><b class="inc">+${money(sp.inc)}</b></div>
+      ${sp.inc ? `<div class="stack">${parts.map(p => `<i style="width:${p[1] / whole * 100}%;background:${p[2]}"></i>`).join('')}</div>
+      <div class="leg">${parts.map(p => `<span><b style="background:${p[2]}"></b>${p[0]} ${nf.format(Math.round(p[1]))}</span>`).join('')}</div>`
+      : '<p class="muted small" style="margin:8px 0 0">Доходу за цей місяць ще немає.</p>'}
+      <div class="row small muted" style="margin-top:10px"><span>Усі витрати за місяць</span><span class="exp">−${money(sp.exp)}</span></div>
     </div>
-    <div class="card row month-diff"><span class="label">Різниця за місяць</span><b class="${inc - exp < 0 ? 'exp' : 'inc'}">${inc - exp < 0 ? '−' : '+'}${money(Math.abs(inc - exp))}</b></div>
+    <div class="card">
+      <div class="row"><h2 style="margin:0">📌 Обовʼязкові</h2><button class="link-btn" id="editFixed">${pi.list.length ? 'Змінити' : '+ Додати'}</button></div>
+      ${pi.list.length ? `<ul class="list paid-list">${pi.list.map(f => `<li class="${f.paid ? 'done' : ''}" data-paid="${esc(f.name)}"><span class="ck">${f.paid ? '✓' : ''}</span><span class="pname">${esc(f.name)}</span><b>${money(f.amount)}</b></li>`).join('')}</ul>
+      <div class="row small" style="margin-top:8px"><span class="muted">Оплачено ${pi.paidCount} з ${pi.list.length}</span><span>${pi.unpaidSum ? `лишилось <b>${money(pi.unpaidSum)}</b>` : 'усе оплачено ✓'}</span></div>
+      <p class="muted small" style="margin:6px 0 0">Галочка ставиться сама, коли ви вносите витрату з такою назвою. Можна поставити і вручну.</p>`
+      : '<p class="muted small">Запишіть платежі, які є щомісяця: квартира, інтернет, телефон.</p>'}
+    </div>
+    ${cur ? `<div class="card">
+      <div class="row"><h2 style="margin:0">🎯 Цілі</h2><span class="small muted">${money(sp.goalsSum)}</span></div>
+      ${goals.length ? `<ul class="list">${goals.map(({ j, g }) => `<li class="goal-mini" data-gplan="${esc(j.id)}"><div class="goal-mini-body">
+        <div class="row"><span>${g.target ? '🎯' : '🐷'} ${esc(j.name)}</span><b>${g.perMonth ? `${nf.format(Math.round(g.put))} / ${money(g.perMonth, j.cur)}` : `${money(g.put, j.cur)} цього місяця`}</b></div>
+        ${g.perMonth ? `<div class="plan-bar thin"><i style="width:${g.monthPct}%"></i></div><div class="small muted">${g.monthDone ? 'план місяця виконано ✓' : `ще ${money(g.perMonth - g.put, j.cur)}`}</div>` : '<div class="small muted">натисніть, щоб запланувати суму</div>'}
+      </div></li>`).join('')}</ul>
+      <button class="btn" id="mPut">Відкласти</button>` : '<p class="muted small">Цілей поки немає.</p><button class="btn ghost" id="mNewGoal">+ Нова ціль</button>'}
+    </div>` : ''}
+    </div>
+    <div class="m-col">
+    ${sp.inc ? `<div class="card">
+      <div class="row"><h2 style="margin:0">💸 Вільні гроші</h2><b>${money(Math.max(0, sp.budget))}</b></div>
+      <div class="plan-bar" style="margin:10px 0 6px"><i style="width:${sp.usedPct}%"></i></div>
+      <div class="row small"><span class="muted">Витрачено ${money(sp.extra)}</span><span>${sp.left < 0 ? `<b class="exp">перевищено на ${money(-sp.left)}</b>` : `лишилось <b>${money(sp.left)}</b>${cur ? ` · ≈ ${money(Math.floor(sp.perDay))}/день` : ''}`}</span></div>
+      <button class="link-btn small" id="mInfo">Як це рахується ›</button>
+    </div>` : ''}
     <div class="card month-days"><h2>Записи по днях</h2>
       ${days.length ? days.map(d => {
         const tt = totals(byDay[d]);
         return `<div class="day-head row"><span>${dayLabel(d)}</span><span class="small muted">${tt.inc ? '+' + money(tt.inc) + ' ' : ''}${tt.exp ? '−' + money(tt.exp) : ''}</span></div>
-          <ul class="list">${byDay[d].map(t => `<li data-id="${esc(t.id)}"><span>${t.note ? esc(t.note) : (t.type === 'income' ? 'Дохід' : 'Витрата')}</span><b class="${t.type === 'income' ? 'inc' : 'exp'}">${t.type === 'income' ? '+' : '−'}${money(t.amount)}</b></li>`).join('')}</ul>`;
+          <ul class="list">${byDay[d].map(txRow).join('')}</ul>`;
       }).join('') : '<p class="muted">У цьому місяці записів немає.</p>'}
     </div>
-    <div class="month-side">
-    ${planCard(ym)}
     ${extraList('Незаплановані витрати', ex.unplanned)}
-    ${extraList('Сталі витрати цього місяця', ex.fixed)}
     ${extraList('Нотатки', ex.notes)}
     </div>`;
-  $('#prevM').onclick = () => { monthCursor = shiftMonth(ym, -1); render(); };
-  $('#nextM').onclick = () => { monthCursor = shiftMonth(ym, 1); render(); };
+  const on = (id, f) => { const el = $(id); if (el) el.onclick = f; };
+  on('#prevM', () => { monthCursor = shiftMonth(ym, -1); render(); });
+  on('#nextM', () => { monthCursor = shiftMonth(ym, 1); render(); });
+  on('#editFixed', () => M().fixed.length ? openFixedAll() : openFixed(-1));
+  on('#mPut', () => openPutAny());
+  on('#mNewGoal', () => openGoal(null));
+  on('#mInfo', () => openSpendInfo(ym));
+  view.querySelectorAll('[data-paid]').forEach(li => li.onclick = () => togglePaid(ym, li.dataset.paid));
+  view.querySelectorAll('[data-gplan]').forEach(li => li.onclick = () => openGoalPlan(li.dataset.gplan));
   bindTxRows();
-  bindPlan();
+}
+// «Відкласти»: спершу вибрати ціль
+function openPutAny() {
+  const jars = M().jars;
+  if (jars.length === 1) return openJarMove(jars[0].id, 1);
+  openSheet(`<h3>Куди відкласти?</h3><ul class="list">${jars.map(j => { const g = goalInfo(j); return `<li class="tap" data-j="${esc(j.id)}"><span>${g.target ? '🎯' : '🐷'} ${esc(j.name)}</span><span class="small muted">${g.perMonth && !g.monthDone ? `ще ${money(g.perMonth - g.put, j.cur)}` : money(g.total, j.cur)}</span></li>`; }).join('')}</ul>`,
+    () => sheet.querySelectorAll('[data-j]').forEach(li => li.onclick = () => { const j = M().jars.find(x => x.id === li.dataset.j), g = goalInfo(j); openJarMove(j.id, 1, g.perMonth > g.put ? g.perMonth - g.put : ''); }));
 }
 
 /* ---------- план на місяць ---------- */
@@ -670,7 +906,7 @@ function renderFixed() {
 }
 
 function renderJars() {
-  $('#title').textContent = 'Відкладені гроші';
+  $('#title').textContent = 'Цілі';
   const jars = M().jars;
   const all = jars.reduce((s, j) => s + toMain(jarTotal(j), j.cur), 0);
   const month = jars.reduce((s, j) => s + toMain(jarMonthSaved(j), j.cur), 0);
@@ -709,6 +945,30 @@ function renderJars() {
   $('#addJar').onclick = () => openGoal(null);
 }
 
+// витрати місяця по категоріях
+function catTotals(ym) {
+  const sums = {};
+  monthTx(ym).filter(t => t.type === 'expense').forEach(t => txItems(t).forEach(it => { const c = itemCat(it, 'expense'); sums[c] = (sums[c] || 0) + (Number(it.amount) || 0); }));
+  return sums;
+}
+const CAT_COLORS = { food: '#22d3ee', transport: '#34d399', cafe: '#f472b6', home: '#a78bfa', health: '#fb7185', fun: '#facc15', clothes: '#60a5fa', other: '#94a3b8' };
+function catCard(ym) {
+  const sums = catTotals(ym), prev = catTotals(shiftMonth(ym, -1));
+  const rows = Object.entries(sums).filter(x => x[1] > 0).sort((a, b) => b[1] - a[1]);
+  const total = rows.reduce((s, x) => s + x[1], 0);
+  const max = rows.length ? rows[0][1] : 1;
+  const diffs = CATS.map(c => [c, (sums[c[0]] || 0) - (prev[c[0]] || 0)]).filter(x => Math.abs(x[1]) >= 1 && (prev[x[0][0]] || 0) > 0).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1])).slice(0, 3);
+  const unc = (sums.other || 0) / (total || 1);
+  return `<div class="month-nav"><button id="prevS" aria-label="Попередній місяць">‹</button><div class="name">${monthName(ym)}</div><button id="nextS" aria-label="Наступний місяць">›</button></div>
+    <div class="card"><div class="row"><h2 style="margin:0">На що пішли гроші</h2><b class="exp">−${money(total)}</b></div>
+    ${rows.length ? `<div class="stack">${rows.map(([c, v]) => `<i style="width:${v / total * 100}%;background:${CAT_COLORS[c] || '#94a3b8'}"></i>`).join('')}</div>
+    <ul class="list">${rows.map(([c, v]) => { const k = catById(c) || ['', '📦', 'Інше']; return `<li class="cat-line"><span class="cat-ico">${k[1]}</span><div class="goal-mini-body"><div class="row"><span>${esc(k[2])}</span><b>${money(v)}</b></div>
+      <div class="plan-bar thin"><i style="width:${v / max * 100}%;background:${CAT_COLORS[c] || '#94a3b8'}"></i></div><div class="small muted">${Math.round(v / total * 100)}% витрат</div></div></li>`; }).join('')}</ul>
+    ${unc > 0.3 ? '<p class="muted small" style="margin:8px 0 0">Багато витрат без категорії. Вибирайте категорію, коли додаєте запис, і картина стане точнішою.</p>' : ''}`
+    : '<p class="muted">У цьому місяці витрат немає.</p>'}</div>
+    ${diffs.length ? `<div class="card"><h2>Порівняно з минулим місяцем</h2><ul class="list">${diffs.map(([c, d]) => `<li><span>${c[1]} ${esc(c[2])}</span><b class="${d > 0 ? 'exp' : 'inc'}">${d > 0 ? '+' : '−'}${money(Math.abs(d))} ${d > 0 ? '↑' : '↓'}</b></li>`).join('')}</ul></div>` : ''}`;
+}
+
 function renderStats() {
   $('#title').textContent = 'Статистика';
   const months = monthsAll().filter(m => monthTx(m).length);
@@ -716,6 +976,7 @@ function renderStats() {
   const full = data.filter(d => d.m !== todayISO().slice(0, 7));
   const avg = k => full.length ? full.reduce((s, d) => s + d[k], 0) / full.length : 0;
   view.innerHTML = `
+    <div class="stats-cats">${catCard(statCursor)}</div>
     <div class="pair" style="margin-bottom:12px">
       <div class="card"><div class="label">Середній дохід на місяць</div><div class="val inc">${money(avg('inc'))}</div></div>
       <div class="card"><div class="label">Середні витрати на місяць</div><div class="val exp">${money(avg('exp'))}</div></div>
@@ -726,6 +987,8 @@ function renderStats() {
       <div class="tip" id="tip"><span class="muted">Натисніть на місяць, щоб побачити суми.</span></div>
     </div>
     <div class="card"><h2>Таблиця</h2><ul class="list small">${[...data].reverse().map(d => `<li><span>${monthName(d.m)}</span><span><span class="inc">+${money(d.inc)}</span> &nbsp; <span class="exp">−${money(d.exp)}</span></span></li>`).join('')}</ul></div>`;
+  $('#prevS').onclick = () => { statCursor = shiftMonth(statCursor, -1); render(); };
+  $('#nextS').onclick = () => { statCursor = shiftMonth(statCursor, 1); render(); };
   view.querySelectorAll('.hit').forEach(h => h.onclick = h.onmouseenter = () => {
     view.querySelectorAll('.hit').forEach(x => x.classList.remove('sel')); h.classList.add('sel');
     const d = data[+h.dataset.i];
@@ -772,21 +1035,55 @@ function openSheet(html, onReady) {
 }
 function numVal(sel) { return parseFloat(String($(sel, sheet).value).replace(/\s/g, '').replace(',', '.')); }
 
+// часті назви для підказок: сталі витрати і те, що ви часто пишете
+function frequentNames(type) {
+  const cnt = {};
+  [...M().transactions].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 150).filter(t => t.type === type)
+    .forEach(t => txItems(t).forEach(it => { const n = (it.name || '').trim(); if (n && n.length < 30) cnt[n] = (cnt[n] || 0) + 1; }));
+  const fx = type === 'expense' ? M().fixed.map(f => f.name) : [];
+  const top = Object.entries(cnt).sort((a, b) => b[1] - a[1]).map(x => x[0]).filter(n => !fx.some(f => normName(f) === normName(n)));
+  return { fixed: fx.slice(0, 6), top: top.slice(0, 6) };
+}
+
 function openTx(t) {
   const isNew = !t;
   t = t || { type: 'expense', amount: '', date: todayISO(), note: '' };
+  if (t.pending) return;
   let type = t.type;
+  // запис з таблиці це сума за весь день: його можна лише виправити, без категорії
+  const daySum = !isNew && t.sheet;
+  let cat = isNew ? '' : (t.cat || catOfText(t.note));
+  let note = isNew ? '' : stripCat(t.note);
   openSheet(`
     <h3>${isNew ? 'Новий запис' : 'Змінити запис'}</h3>
-    ${!isNew && t.sheet ? '<p class="muted small">Це сума за весь день з вашої таблиці.</p>' : ''}
+    ${daySum ? '<p class="muted small">Це сума за весь день з вашої таблиці.</p>' : ''}
     <div class="seg"><button id="tExp">Витрата</button><button id="tInc">Дохід</button></div>
-    <div class="field"><label>Сума, ${esc(state.currency)}</label><input id="fAmt" inputmode="decimal" value="${t.amount}" placeholder="0"></div>
-    <div class="field"><label>Дата</label><input id="fDate" type="date" value="${t.date}"></div>
-    <div class="field"><label>Примітка (не обовʼязково)</label><input id="fNote" value="${esc(t.note)}" placeholder="наприклад, їжа"></div>
+    <input id="fAmt" class="amt-in" inputmode="decimal" value="${t.amount}" placeholder="0" aria-label="Сума, ${esc(state.currency)}">
+    <div class="amt-cur muted">${esc(state.currency)}</div>
+    ${daySum ? '' : `<div class="label">Категорія</div><div class="chips" id="fCats"></div>
+    <div id="fPills"></div>`}
+    <div class="pair">
+      <div class="field"><label>Дата</label><input id="fDate" type="date" value="${t.date}"></div>
+      <div class="field"><label>Примітка</label><input id="fNote" value="${esc(note)}" placeholder="не обовʼязково"></div>
+    </div>
     <button class="btn" id="fSave">Зберегти</button>
-    ${isNew ? '<button class="btn ghost" id="fCancel">Скасувати</button>' : '<button class="btn danger" id="fDel">Видалити запис</button>'}
+    ${isNew ? '' : '<button class="btn danger" id="fDel">Видалити запис</button>'}
   `, () => {
-    const paint = () => { $('#tExp', sheet).className = type === 'expense' ? 'on-exp' : ''; $('#tInc', sheet).className = type === 'income' ? 'on-inc' : ''; };
+    const drawCats = () => {
+      const box = $('#fCats', sheet); if (!box) return;
+      const list = type === 'income' ? INC_CATS : CATS;
+      if (cat && !list.some(c => c[0] === cat)) cat = '';
+      box.innerHTML = list.map(c => `<button class="chip ${cat === c[0] ? 'on' : ''}" data-cat="${c[0]}"><span>${c[1]}</span>${esc(c[2])}</button>`).join('');
+      box.querySelectorAll('[data-cat]').forEach(b => b.onclick = () => { cat = cat === b.dataset.cat ? '' : b.dataset.cat; drawCats(); });
+      const fr = frequentNames(type), pills = $('#fPills', sheet);
+      const all = fr.fixed.map(n => ['fx', n]).concat(fr.top.map(n => ['', n]));
+      pills.innerHTML = all.length ? `<div class="label">${type === 'expense' ? 'Сталі витрати і те, що ви часто пишете' : 'Часто пишете'}</div><div class="pills">${all.map(([k, n]) => `<button class="pill ${k}" data-name="${esc(n)}">${esc(n)}</button>`).join('')}</div>` : '';
+      pills.querySelectorAll('[data-name]').forEach(b => b.onclick = () => {
+        $('#fNote', sheet).value = b.dataset.name;
+        if (b.classList.contains('fx')) { cat = 'home'; const f = M().fixed.find(x => x.name === b.dataset.name); if (f && !$('#fAmt', sheet).value) $('#fAmt', sheet).value = f.amount; drawCats(); }
+      });
+    };
+    const paint = () => { $('#tExp', sheet).className = type === 'expense' ? 'on-exp' : ''; $('#tInc', sheet).className = type === 'income' ? 'on-inc' : ''; drawCats(); };
     paint();
     $('#tExp', sheet).onclick = () => { type = 'expense'; paint(); };
     $('#tInc', sheet).onclick = () => { type = 'income'; paint(); };
@@ -795,23 +1092,24 @@ function openTx(t) {
       const amount = numVal('#fAmt');
       if (!(amount > 0)) { $('#fAmt', sheet).focus(); return; }
       const date = $('#fDate', sheet).value || todayISO();
-      const note = $('#fNote', sheet).value.trim();
+      const plain = $('#fNote', sheet).value.trim();
+      const c = catById(cat);
+      const note = daySum ? t.note : (c ? c[1] + ' ' + (plain || c[2]) : plain);
       if (sheetMode()) {
         sheet.close();
         if (isNew) { offerSplit(isNew, type, date, amount); return sheetRun('add', { date, type, amount, note }); }
         if (t.date === date && t.type === type) return sheetRun('set', { date, type, amount, row: t.row });
         return sheetRun('set', { date: t.date, type: t.type, amount: 0, row: t.row }).then(ok => ok && sheetRun('add', { date, type, amount, note }));
       }
-      if (isNew) state.transactions.push({ id: uid(), date, type, amount, note, createdAt: Date.now() });
+      if (isNew) state.transactions.push({ id: uid(), date, type, amount, note, cat, createdAt: Date.now() });
       else {
         // запис зі старої таблиці вже врахований у залишку: якщо його змінюють, правимо точку відліку
         if (!((t.createdAt || 0) > state.balanceAnchor.at)) state.balanceAnchor.amount += (type === 'income' ? amount : -amount) - signed(t);
-        Object.assign(t, { date, type, amount, note });
+        Object.assign(t, { date, type, amount, note, cat });
       }
       save(); sheet.close(); render();
       offerSplit(isNew, type, date, amount);
     };
-    const c = $('#fCancel', sheet); if (c) c.onclick = () => sheet.close();
     const d = $('#fDel', sheet); if (d) d.onclick = () => {
       if (!confirm('Видалити цей запис?')) return;
       if (sheetMode()) { sheet.close(); return sheetRun('set', { date: t.date, type: t.type, amount: 0, row: t.row }); }
