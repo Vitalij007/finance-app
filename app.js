@@ -336,31 +336,99 @@ function bindTxRows() {
   view.querySelectorAll('li[data-id]').forEach(li => li.onclick = () => openTx(M().transactions.find(t => t.id === li.dataset.id)));
 }
 
+// скільки ще можна витратити до кінця місяця
+// Вільні гроші = дохід − відкладене на цілі − сталі витрати − те, що витрачено понад сталі.
+// Сталі витрати вважаються частиною місячних витрат: поки витрачено менше за них, вільні гроші не зменшуються.
+function spendInfo(ym) {
+  const { inc, exp } = totals(monthTx(ym));
+  const fixed = M().fixed.reduce((s, f) => s + (f.amount || 0), 0);
+  const cur = ym === todayISO().slice(0, 7);
+  const goals = cur ? M().jars.map(j => { const g = goalInfo(j); return { name: j.name, cur: j.cur, plan: g.perMonth, put: g.put }; }).filter(g => g.plan > 0 || g.put > 0) : [];
+  const goalsSum = goals.reduce((s, g) => s + toMain(Math.max(g.plan, g.put), g.cur), 0);
+  const extra = Math.max(0, exp - fixed);
+  const budget = inc - goalsSum - fixed;
+  const left = budget - extra;
+  const [y, m] = ym.split('-').map(Number);
+  const daysInMonth = new Date(y, m, 0).getDate();
+  const daysLeft = cur ? daysInMonth - Number(todayISO().slice(8, 10)) + 1 : 0;
+  return { inc, exp, fixed, goals, goalsSum, extra, budget, left, daysLeft, perDay: daysLeft ? left / daysLeft : 0,
+    usedPct: budget > 0 ? Math.min(100, Math.max(0, Math.round(extra / budget * 100))) : 100 };
+}
+
+function spendCard(ym) {
+  const s = spendInfo(ym);
+  const mn = monthName(ym).split(' ')[0];
+  const mnGen = new Date(...ym.split('-').map((v, i) => i ? Number(v) - 1 : Number(v)), 1).toLocaleString('uk-UA', { month: 'long', day: 'numeric' }).replace(/^\d+\s*/, '');
+  if (!s.inc) return `<div class="card spend-card">
+    <h2>Можна витратити до кінця ${esc(mnGen)}</h2>
+    <div class="big">—</div>
+    <p class="muted small" style="margin:6px 0 0">Внесіть дохід за ${esc(mn)}, і тут зʼявиться, скільки ще можна витратити і скільки це на день.</p>
+  </div>`;
+  const over = s.left < 0;
+  return `<div class="card spend-card" id="spendCard">
+    <h2>${over ? 'Перевищено бюджет на' : 'Можна витратити до кінця ' + esc(mnGen)}</h2>
+    <div class="big ${over ? 'exp' : ''}">${money(Math.abs(s.left))}</div>
+    <div class="plan-bar spend-bar"><i style="width:${s.usedPct}%"></i></div>
+    <div class="spend-foot">
+      <span class="muted small">${over ? 'Витрати вже більші за вільні гроші цього місяця' : `≈ ${money(Math.floor(s.perDay))} на день · ще ${s.daysLeft} ${daysWord(s.daysLeft)}`}</span>
+      <button class="spend-more" id="spendMore">Розшифровка</button>
+    </div>
+  </div>`;
+}
+const daysWord = n => (n % 10 === 1 && n % 100 !== 11) ? 'день' : (n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14)) ? 'дні' : 'днів';
+
+function openSpendInfo(ym) {
+  const s = spendInfo(ym);
+  const line = (label, v, cls, sub) => `<li><div><div>${label}</div>${sub ? `<div class="note">${sub}</div>` : ''}</div><b class="${cls || ''}">${v}</b></li>`;
+  openSheet(`
+    <h3>Звідки ця сума</h3>
+    <ul class="list">
+      ${line('Дохід цього місяця', '+' + money(s.inc), 'inc')}
+      ${line('Сталі витрати', '−' + money(s.fixed), '', 'квартира, звʼязок та інше зі списку «Сталі»')}
+      ${s.goals.map(g => line('🎯 ' + esc(g.name), '−' + money(Math.max(g.plan, g.put), g.cur), '', g.put >= g.plan ? 'відкладено цього місяця' : `заплановано, відкладено ${money(g.put, g.cur)}`)).join('')}
+      ${line('Витрачено понад сталі витрати', '−' + money(s.extra), '', `усього витрат за місяць ${money(s.exp)}`)}
+      <li class="spend-total"><b>${s.left < 0 ? 'Перевищено' : 'Можна витратити'}</b><b class="${s.left < 0 ? 'exp' : 'inc'}">${money(Math.abs(s.left))}</b></li>
+    </ul>
+    <p class="muted small">Поки витрати за місяць менші за суму сталих витрат, вважається, що це гроші на сталі витрати, і вільна сума не зменшується.</p>
+    <button class="btn ghost" id="siClose">Зрозуміло</button>
+  `, () => { $('#siClose', sheet).onclick = () => sheet.close(); });
+}
+
+function goalsCard() {
+  const list = M().jars.map(j => ({ j, g: goalInfo(j) })).filter(x => x.g.perMonth > 0 || x.g.target > 0);
+  if (!list.length) return '';
+  return `<div class="card"><div class="row"><h2 style="margin:0">Цілі цього місяця</h2><button class="link-btn" id="goJars">Усі ›</button></div>
+    <ul class="list">${list.map(({ j, g }) => {
+      const has = g.perMonth > 0;
+      const pct = has ? g.monthPct : g.pct;
+      return `<li class="goal-mini" data-jar="${esc(j.id)}"><div class="goal-mini-body">
+        <div class="row"><span>${g.target ? '🎯' : '🐷'} ${esc(j.name)}</span><b>${has ? `${nf.format(Math.round(g.put))} / ${money(g.perMonth, j.cur)}` : `${g.pct}% цілі`}</b></div>
+        <div class="plan-bar thin"><i style="width:${pct}%"></i></div></div></li>`;
+    }).join('')}</ul></div>`;
+}
+
 function renderHome() {
   $('#title').textContent = 'Мої фінанси';
   const ym = todayISO().slice(0, 7);
-  const { inc, exp } = totals(monthTx(ym));
   const fixedSum = M().fixed.reduce((s, f) => s + (f.amount || 0), 0);
   const recent = [...M().transactions].sort((a, b) => b.date.localeCompare(a.date) || (b.createdAt || 0) - (a.createdAt || 0)).slice(0, 6);
   const jarsSum = M().jars.reduce((s, j) => s + toMain(jarTotal(j), j.cur), 0);
   view.innerHTML = `
-    <div class="card">
-      <h2>Зараз у вас</h2>
-      <div class="big ${balance() < 0 ? 'exp' : ''}">${money(balance())}</div>
-      ${jarsSum ? `<div class="muted small" style="margin-top:4px">і ще відкладено: ${money(jarsSum)}</div>` : ''}
-    </div>
+    ${spendCard(ym)}
     <div class="pair" style="margin-bottom:12px">
-      <div class="card"><div class="label">Дохід за ${monthName(ym).split(' ')[0]}</div><div class="val inc">+${money(inc)}</div></div>
-      <div class="card"><div class="label">Витрати за ${monthName(ym).split(' ')[0]}</div><div class="val exp">−${money(exp)}</div></div>
+      <div class="card"><div class="label">На рахунку</div><div class="val ${balance() < 0 ? 'exp' : ''}">${money(balance())}</div>${jarsSum ? `<div class="muted small">ще відкладено ${money(jarsSum)}</div>` : ''}</div>
+      <div class="card tap" id="goFixed"><div class="label">Сталі витрати</div><div class="val">${money(fixedSum)}</div><div class="muted small">щомісяця ›</div></div>
     </div>
-    ${fixedSum ? `<div class="card row"><div><div class="label">Сталі витрати щомісяця</div><div class="val">${money(fixedSum)}</div></div><button class="link-btn" id="goFixed">Деталі ›</button></div>` : ''}
-    ${planCard(ym)}
+    ${goalsCard()}
     <div class="card"><h2>Останні записи</h2>
       ${recent.length ? `<ul class="list">${recent.map(txRow).join('')}</ul>` : '<p class="muted">Ще немає записів. Натисніть «+», щоб додати.</p>'}
     </div>`;
-  const gf = $('#goFixed'); if (gf) gf.onclick = () => { tab = 'fixed'; render(); };
+  const on = (id, f) => { const el = $(id); if (el) el.onclick = f; };
+  on('#goFixed', () => { tab = 'fixed'; render(); });
+  on('#goJars', () => { tab = 'jars'; render(); });
+  on('#spendMore', () => openSpendInfo(ym));
+  view.querySelectorAll('li[data-jar]').forEach(li => li.onclick = () => openJarMove(li.dataset.jar, 1));
   bindTxRows();
-  bindPlan();
 }
 
 function renderMonth() {

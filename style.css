@@ -434,3 +434,20 @@ html[data-skin="sunset"] dialog { background: #251829; }
 .cur-seg { grid-template-columns: repeat(4, 1fr); gap: 6px; }
 .cur-seg button { padding: 10px 4px; font-size: 13px; color: var(--text); }
 .cur-seg button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+/* ---------- головна: скільки можна витратити ---------- */
+.spend-card .big { margin: 2px 0 10px; }
+.spend-bar { height: 8px; margin-bottom: 10px; }
+.spend-foot { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+.spend-more { border: 0; border-radius: 99px; padding: 8px 14px; font-weight: 600; font-size: 14px; background: color-mix(in srgb, currentColor 14%, transparent); color: inherit; }
+.card.tap { cursor: pointer; }
+.goal-mini { cursor: pointer; }
+.goal-mini-body { flex: 1; min-width: 0; }
+.goal-mini .row b { font-size: 14px; white-space: nowrap; }
+.spend-total { border-top: 2px solid var(--line); }
+html[data-skin="neon"] main[data-tab="home"] > .card:first-child .plan-bar,
+html[data-skin="fresh"] main[data-tab="home"] > .card:first-child .plan-bar,
+html[data-skin="ocean"] main[data-tab="home"] > .card:first-child .plan-bar { background: rgba(255,255,255,.25); }
+html[data-skin="neon"] main[data-tab="home"] > .card:first-child .plan-bar i,
+html[data-skin="fresh"] main[data-tab="home"] > .card:first-child .plan-bar i,
+html[data-skin="ocean"] main[data-tab="home"] > .card:first-child .plan-bar i { background: #fff; }
